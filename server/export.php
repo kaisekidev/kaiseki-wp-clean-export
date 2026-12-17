@@ -1,0 +1,1133 @@
+<?php
+/**
+ * wp-clean-export: the exporter.
+ *
+ * The local command fills in the rules and pipes this file over SSH into
+ *   wp eval-file - --skip-wordpress
+ * on the server. It reads the database in one read-only snapshot and writes a clean SQL dump to stdout. It writes nothing
+ * on the server and does not load WordPress, so no plugin, mu-plugin or cron job runs. Messages go to stderr.
+ *
+ * The package is not installed on the server. So this file stands alone: no autoloader, no other file, and no syntax that
+ * PHP 8.1 does not know. Without the rules filled in, it only defines its classes: the local command and the tests use them.
+ *
+ * Rule of the whole file: what is not known is not exported, and the report names it.
+ */
+
+class Wpce_Error extends RuntimeException
+{
+}
+
+/** Small decisions about single strings. */
+final class Wpce_Text
+{
+    public const FAKE_MAIL = 'redacted@example.invalid';
+
+    /** Local part, @ (also URL or HTML encoded), domain with a dot. Names like logo@2x.png are no address. */
+    public const MAIL = '/[\p{L}\p{N}._%+\-]*[\p{L}\p{N}_+\-](?:@|%40|&#0?64;|&commat;)(?![\p{L}\p{N}.\-]*\.(?:png|jpe?g|gif|svg|webp|avif|css|js)\b)(?:[\p{L}\p{N}](?:[\p{L}\p{N}\-]*[\p{L}\p{N}])?\.)+[\p{L}][\p{L}\p{N}\-]*[\p{L}\p{N}]/iu';
+
+    /** Replaces every address. A text that is not valid UTF-8 cannot be searched: null. */
+    public static function without_mail(string $v): ?string
+    {
+        return preg_replace(self::MAIL, self::FAKE_MAIL, $v);
+    }
+
+    /** True when a value cannot say anything about a person: a switch, a small number, a version, a time stamp, a colour. */
+    public static function is_harmless(string $v): bool
+    {
+        return preg_match('/\A(?:|-?\d{1,6}|1[4-9]\d{8}|yes|no|on|off|true|false|none|null|default|enabled|disabled|a:0:\{\}|\[\]|\{\}'
+            . '|v?\d{1,3}(?:\.\d{1,4}){1,2}(?:[.\-]?(?:alpha|beta|rc)[.\-]?\d*)?|#[0-9a-f]{3}(?:[0-9a-f]{3})?)\z/i', $v) === 1;
+    }
+
+    /** A key name for the report: addresses, long hex strings and numbers are masked. */
+    public static function mask(string $name): string
+    {
+        $name = preg_replace('/[^\s_]*@[^\s_]*/', '<email>', $name);
+        $name = preg_replace('/[0-9a-f]{12,}/i', '<hex>', $name);
+        $name = preg_replace('/\d+/', '#', $name);
+        return substr(preg_replace('/[^\x20-\x7e]+/', '?', $name), 0, 100);
+    }
+}
+
+/**
+ * The accounts that stay as they are. An entry of "keep_accounts" is a domain (every address at exactly this domain) or a whole
+ * address (exactly this one). Without an entry, no account stays.
+ */
+final class Wpce_Accounts
+{
+    private ?string $regex = null;
+
+    /** @param list<string> $entries */
+    public function __construct(array $entries)
+    {
+        $local = '[A-Z0-9.!#$%&\'*+\/=?^_`{|}~\-]+@'; // holds no "@" and no space
+        $allowed = array_map(static fn (string $e): string => (str_contains($e, '@') ? '' : $local) . preg_quote($e, '/'), $entries);
+        if ($allowed !== []) {
+            $this->regex = '/\A(?:' . implode('|', $allowed) . ')\z/i';
+        }
+    }
+
+    /** The only test for this. Upper and lower case are the same, as in WordPress. */
+    public function keeps(?string $address): bool
+    {
+        return $this->regex !== null && preg_match($this->regex, (string) $address) === 1;
+    }
+
+    /** True when a text holds an address of somebody else. A text that is not valid UTF-8 counts as one when it has an "@". */
+    public function has_foreign_mail(string $v): bool
+    {
+        if (preg_match_all(Wpce_Text::MAIL, $v, $m) === false) {
+            return str_contains($v, '@');
+        }
+        return (bool) array_filter($m[0], fn (string $a): bool => !$this->keeps($a));
+    }
+}
+
+/** Changes the strings inside a serialized value without creating objects, so the plugin classes are not needed. */
+final class Wpce_Serialized
+{
+    private int $at = 0;
+
+    private function __construct(private string $s, private $change)
+    {
+    }
+
+    public static function looks_like(string $s): bool
+    {
+        return preg_match('/\A(?:[aOCE]:\d+:|s:\d+:"|[ibd]:[^;]*;\z|N;\z)/', $s) === 1;
+    }
+
+    /** @param callable(string,string):string $change gets a string and its key path. Returns null for a broken value. */
+    public static function map(string $s, callable $change, string $path = ''): ?string
+    {
+        $walker = new self($s, $change);
+        $out = $walker->value($path, 0);
+        return $out !== null && $walker->at === strlen($s) ? $out : null;
+    }
+
+    private function token(string $regex): ?array
+    {
+        if (!preg_match($regex . 'A', $this->s, $m, 0, $this->at)) {
+            return null;
+        }
+        $this->at += strlen($m[0]);
+        return $m;
+    }
+
+    /** Reads <length>:"...." and returns the text; $this->at is behind the closing quote. */
+    private function text(int $length): ?string
+    {
+        if (($this->s[$this->at] ?? '') !== '"' || ($this->s[$this->at + 1 + $length] ?? '') !== '"') {
+            return null;
+        }
+        $text = substr($this->s, $this->at + 1, $length);
+        $this->at += $length + 2;
+        return $text;
+    }
+
+    private function value(string $path, int $depth): ?string
+    {
+        if ($depth > 200) {
+            return null;
+        }
+        if ($m = $this->token('/N;|b:[01];|i:[+-]?\d+;|d:[^;]{1,40};|[rR]:\d+;/')) {
+            return $m[0];
+        }
+        if ($m = $this->token('/s:(\d+):/')) {
+            $text = $this->text((int) $m[1]);
+            if ($text === null || !$this->token('/;/')) {
+                return null;
+            }
+            $text = ($this->change)($text, $path);
+            return 's:' . strlen($text) . ':"' . $text . '";';
+        }
+        if ($m = $this->token('/E:(\d+):/')) {
+            $case = $this->text((int) $m[1]);
+            return $case !== null && $this->token('/;/') ? 'E:' . $m[1] . ':"' . $case . '";' : null;
+        }
+        $head = '';
+        if ($m = $this->token('/O:(\d+):/')) {
+            $class = $this->text((int) $m[1]);
+            if ($class === null || !$this->token('/:/')) {
+                return null;
+            }
+            $head = 'O:' . $m[1] . ':"' . $class . '":';
+        } elseif ($this->token('/a:/')) {
+            $head = 'a:';
+        } else {
+            return null; // also C:, whose content only its class can read
+        }
+        if (!$m = $this->token('/(\d+):\{/')) {
+            return null;
+        }
+        $parts = [$head . $m[0]];
+        for ($i = (int) $m[1]; $i > 0; $i--) {
+            if ($k = $this->token('/i:(-?\d+);/')) {
+                $key = $k[1];
+                $parts[] = $k[0];
+            } elseif ($k = $this->token('/s:(\d+):/')) {
+                $key = $this->text((int) $k[1]);
+                if ($key === null || !$this->token('/;/')) {
+                    return null;
+                }
+                $parts[] = $k[0] . '"' . $key . '";';
+                $key = preg_replace('/\A\0[^\0]*\0/', '', $key); // private and protected properties
+            } else {
+                return null;
+            }
+            $item = $this->value($path === '' ? $key : "$path.$key", $depth + 1);
+            if ($item === null) {
+                return null;
+            }
+            $parts[] = $item;
+        }
+        return $this->token('/\}/') ? implode('', $parts) . '}' : null;
+    }
+}
+
+/**
+ * Keeps the named parts of one serialized record that mixes public and private data, unchanged. Every other text becomes empty,
+ * every other number 0. A part can have a condition, which is checked in the same record. In doubt the part goes.
+ *
+ *   contact.phone                                        # stands for a number, * for anything
+ *   contact.phone if state!=Hidden                       also "=a|b"; * is allowed in a value
+ *   goods.#.note if goods.#.sid in tags.#                before "in": the same # as in the part; after it: any
+ */
+final class Wpce_Parts
+{
+    private const PART = '/\A(\S+)(?: if (\S+?)(?:(!?=)(\S(?:.*\S)?)| in (\S+)))?\z/';
+
+    public static function valid(string $part): bool
+    {
+        return preg_match(self::PART, $part, $m) === 1 && !str_contains($m[4] ?? '', ' if ');
+    }
+
+    /** @param list<string> $parts */
+    public static function keep(string $value, array $parts): string
+    {
+        // unserialize() warns about a broken value, and a warning stops the export: look first
+        if (!str_starts_with($value, 'a:') || Wpce_Serialized::map($value, static fn (string $s): string => $s) === null) {
+            return '';
+        }
+        $record = unserialize($value, ['allowed_classes' => false]);
+        $flat = [];
+        if (!is_array($record) || !self::flatten($record, '', $flat)) {
+            return '';
+        }
+        $keep = [];
+        foreach ($parts as $part) {
+            preg_match(self::PART, $part, $m);
+            foreach (preg_grep(self::regex($m[1]), array_map('strval', array_keys($flat))) as $path) {
+                preg_match(self::regex($m[1]), $path, $numbers);
+                if (!isset($m[2]) || self::holds($flat, $m, array_slice($numbers, 1))) {
+                    $keep[$path] = true;
+                }
+            }
+        }
+        return serialize(self::blank($record, '', $keep));
+    }
+
+    private static function regex(string $path, array $numbers = []): string
+    {
+        $path = preg_replace_callback('/\\\\#/', static function () use (&$numbers): string {
+            return array_shift($numbers) ?? '(\d+)';
+        }, preg_quote($path, '/'));
+        return '/\A' . str_replace('\*', '.*', $path) . '\z/s';
+    }
+
+    /** @return list<string> */
+    private static function values(array $flat, string $path, array $numbers = []): array
+    {
+        $paths = preg_grep(self::regex($path, $numbers), array_map('strval', array_keys($flat)));
+        return array_values(array_map(static fn (string $p): string => (string) $flat[$p], $paths));
+    }
+
+    private static function holds(array $flat, array $m, array $numbers): bool
+    {
+        $found = self::values($flat, $m[2], $numbers);
+        if ($found === []) {
+            return false;
+        }
+        if (isset($m[5])) {
+            return array_intersect($found, self::values($flat, $m[5])) !== [];
+        }
+        $wanted = '/\A(?:' . str_replace(['\*', '\|'], ['.*', '|'], preg_quote($m[4], '/')) . ')\z/s';
+        return (preg_grep($wanted, $found) !== []) === ($m[3] === '=');
+    }
+
+    /** @param array<string, mixed> $flat path => value */
+    private static function flatten(array $node, string $path, array &$flat): bool
+    {
+        foreach ($node as $key => $item) {
+            $at = $path === '' ? (string) $key : "$path.$key";
+            if (is_object($item) || (is_array($item) && !self::flatten($item, $at, $flat))) {
+                return false;
+            }
+            if (!is_array($item)) {
+                $flat[$at] = $item;
+            }
+        }
+        return true;
+    }
+
+    private static function blank(array $node, string $path, array $keep): array
+    {
+        $out = [];
+        foreach ($node as $key => $item) {
+            $at = $path === '' ? (string) $key : "$path.$key";
+            if (is_string($key) && !preg_match('/\A[\w\-]{1,64}\z/', $key)) {
+                continue; // a name like this could be data
+            }
+            $out[$key] = match (true) {
+                is_array($item) => self::blank($item, $at, $keep),
+                isset($keep[$at]) || $item === null => $item,
+                is_string($item) => '',
+                is_bool($item) => false,
+                is_float($item) => 0.0,
+                default => 0,
+            };
+        }
+        return $out;
+    }
+}
+
+/** Cleans a setting: addresses, secrets and IP addresses go, the structure stays valid. */
+final class Wpce_Scrubber
+{
+    private const SECRET_NAME = '/(?:^| )(?:pass|password|passwd|passphrase|pwd|secret|secrets|secrete|token|tokens|jwt|apikey|licen[cs]e|credential|credentials|salt|nonce|webhook|webhooks|bearer|oauth2?|signature|(?:api|private|access|secret|consumer|encryption|auth|client|master|account|app|security|licen[cs]e|captcha|edd|activation) (?:key|secret|token|id)|access code)(?: |$)/';
+
+    private const SECRET_FORM = '/\b(?:sk|rk|pk|whsec)_(?:live|test)_\w{8}|\bxox[abprs]-\w|\bAKIA[0-9A-Z]{12}|\bAIza[\w\-]{30}|\bSG\.[\w\-]{10}|\bgh[pousr]_\w{20}|\bey[\w\-]{8,}\.ey[\w\-]{8,}\.|-----BEGIN [A-Z ]*PRIVATE KEY|hooks\.(?:slack|zapier)\.com\/|\b[0-9a-f]{32}-us\d+\b|\bkey-[0-9a-f]{32}\b|:\/\/[^\/\s:@]+:[^\/\s:@]+@/';
+
+    /** How many broken values were emptied. */
+    public int $broken = 0;
+
+    public static function is_secret_name(string $path): bool
+    {
+        $words = preg_replace('/([a-z0-9])([A-Z])/', '$1 $2', $path);
+        return preg_match(self::SECRET_NAME, strtolower(preg_replace('/[^A-Za-z0-9]+/', ' ', $words))) === 1;
+    }
+
+    /** True for a key that a machine made: long, without spaces, upper case, lower case and digits mixed, or 32 and more hex digits. */
+    private static function is_random(string $v): bool
+    {
+        return preg_match('/\A(?=.*\d)(?=.*[a-z])(?=.*[A-Z])[\w\-+\/=.:]{20,}\z|\A[0-9a-f]{32,}\z/', $v) === 1 && !str_contains($v, '://');
+    }
+
+    public function value(string $v, string $path): string
+    {
+        if ($v === '') {
+            return '';
+        }
+        if (Wpce_Serialized::looks_like($v)) {
+            $out = Wpce_Serialized::map($v, fn (string $s, string $p): string => $this->value($s, $p), $path);
+            return $out ?? $this->broken();
+        }
+        if (preg_match('/\A\s*(?:\{\s*(?:\\\\?"|\})|\[\s*[\[{"\]\d])/', $v)) {
+            $json = json_decode($v, false, 200, JSON_BIGINT_AS_STRING);
+            if ($json !== null) {
+                $changed = false;
+                $json = $this->json($json, $path, $changed);
+                if (!$changed) {
+                    return $v;
+                }
+                $flags = JSON_PRESERVE_ZERO_FRACTION | (str_contains($v, '\/') ? 0 : JSON_UNESCAPED_SLASHES) | (str_contains($v, '\u') ? 0 : JSON_UNESCAPED_UNICODE);
+                return (string) json_encode($json, $flags);
+            }
+            if (preg_match('/\A\s*(?:\{|\[\s*\{)/', $v) && !preg_match('/\A\s*\{[^"{}]*\}/', $v)) {
+                return $this->broken();
+            }
+        }
+        if (self::is_secret_name($path) && !preg_match('/\A(?:[01]|yes|no|on|off|true|false)\z/i', $v)) {
+            return '';
+        }
+        if (preg_match(self::SECRET_FORM, $v) || (preg_match('/(?:key|code|id|auth|hash)\z/i', $path) && self::is_random($v))) {
+            return '';
+        }
+        $v = Wpce_Text::without_mail($v) ?? $this->broken();
+        if (preg_match('/(?:^|[^a-z])(?:ips?|addr|address|allow\w*|block\w*|white\w*|black\w*|ban\w*)(?:[^a-z]|$)/i', $path)) {
+            $v = preg_replace('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '0.0.0.0', $v);
+            $v = preg_replace('/(?<![\w:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f:]*[0-9a-f](?![\w:])/i', '::', $v);
+        }
+        return $v;
+    }
+
+    private function json(mixed $node, string $path, bool &$changed): mixed
+    {
+        if (is_string($node)) {
+            $new = $this->value($node, $path);
+            $changed = $changed || $new !== $node;
+            return $new;
+        }
+        if (is_array($node)) {
+            foreach ($node as $k => $child) {
+                $node[$k] = $this->json($child, "$path.$k", $changed);
+            }
+        } elseif (is_object($node)) {
+            foreach (get_object_vars($node) as $k => $child) {
+                $node->{$k} = $this->json($child, "$path.$k", $changed);
+            }
+        }
+        return $node;
+    }
+
+    private function broken(): string
+    {
+        $this->broken++;
+        return '';
+    }
+}
+
+/**
+ * Cleans what WordPress stores about a picture (_wp_attachment_metadata). The photo fields in "image_meta" (credit, copyright,
+ * caption, keywords ...) come out of the uploaded file and can hold the address of the photographer: addresses are replaced.
+ */
+final class Wpce_Photo
+{
+    /** Returns null for a value that cannot be read. */
+    public static function clean(string $value): ?string
+    {
+        if ($value === '') {
+            return '';
+        }
+        return Wpce_Serialized::looks_like($value) ? Wpce_Serialized::map($value, static function (string $s, string $path): string {
+            if ($path === '') {
+                return (string) self::clean($s); // WordPress sometimes serializes twice
+            }
+            return preg_match('/(?:\A|\.)image_meta(?:\.|\z)/', $path) === 1 ? (string) Wpce_Text::without_mail($s) : $s;
+        }) : null;
+    }
+}
+
+/** A list of names with "*" as wildcard. "!name" means: known, left out on purpose. */
+final class Wpce_Matcher
+{
+    private array $exact = [];
+    private array $wild = ['keep' => [], 'skip' => []];
+    private array $regex = [];
+
+    public function __construct(array $patterns, string $prefix)
+    {
+        foreach ($patterns as $p) {
+            $verdict = $p[0] === '!' ? 'skip' : 'keep';
+            $p = str_replace('{prefix}', $prefix, ltrim($p, '!'));
+            if (!str_contains($p, '*')) {
+                $this->exact[$p] = $verdict; // the site file comes last and wins
+            } else {
+                $this->wild[$verdict][] = str_replace('\*', '.*', preg_quote($p, '/'));
+            }
+        }
+        foreach (array_filter($this->wild) as $verdict => $list) {
+            foreach (array_chunk($list, 200) as $chunk) {
+                $this->regex[$verdict][] = '/\A(?:' . implode('|', $chunk) . ')\z/s';
+            }
+        }
+    }
+
+    /** @return 'keep'|'skip'|'unknown' An exact name beats a wildcard, and among wildcards "!" beats the rest. */
+    public function decide(string $name): string
+    {
+        if (isset($this->exact[$name])) {
+            return $this->exact[$name];
+        }
+        foreach (['skip', 'keep'] as $verdict) {
+            foreach ($this->regex[$verdict] ?? [] as $regex) {
+                if (preg_match($regex, $name)) {
+                    return $verdict;
+                }
+            }
+        }
+        return 'unknown';
+    }
+}
+
+final class Wpce_Exporter
+{
+    public const VERSION = '1.0.0';
+    public const HEADER = '-- wp-clean-export dump v1';
+    public const TRAILER = '-- wp-clean-export end';
+
+    private const BINARY = ['binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob', 'geometry', 'point', 'linestring', 'polygon'];
+    private const NUMBER = ['tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'bit', 'year'];
+
+    /** The columns of the tables that have their own code below. */
+    private const CORE = [
+        'users' => 'ID user_login user_pass user_nicename user_email user_url user_registered user_activation_key user_status display_name',
+        'usermeta' => 'umeta_id user_id meta_key meta_value',
+        'posts' => 'ID post_author post_date post_date_gmt post_content post_title post_excerpt post_status comment_status ping_status post_password post_name to_ping pinged post_modified post_modified_gmt post_content_filtered post_parent guid menu_order post_type post_mime_type comment_count',
+        'postmeta' => 'meta_id post_id meta_key meta_value',
+        'comments' => 'comment_ID comment_post_ID comment_author comment_author_email comment_author_url comment_author_IP comment_date comment_date_gmt comment_content comment_karma comment_approved comment_agent comment_type comment_parent user_id',
+        'commentmeta' => 'meta_id comment_id meta_key meta_value',
+        'terms' => 'term_id name slug term_group term_order',
+        'termmeta' => 'meta_id term_id meta_key meta_value',
+        'term_taxonomy' => 'term_taxonomy_id term_id taxonomy description parent count',
+        'term_relationships' => 'object_id term_taxonomy_id term_order',
+        'options' => 'option_id option_name option_value autoload',
+    ];
+
+    private array $columns = [];
+    private array $estimate = [];
+    private Wpce_Scrubber $scrub;
+    private array $matchers = [];
+
+    private Wpce_Accounts $accounts;
+    private array $kept = [];       // ID of a user whose account stays => true
+    private array $posts = [];      // exported post ID => post type
+    private array $comments = [];   // exported comment ID => true
+    private array $terms = [];      // exported term ID => taxonomy
+    private array $taxonomies = []; // exported term_taxonomy_id => true
+
+    private array $unknown = [];
+    private array $rows = [];
+    private array $notes = [];
+    private $hash;
+
+    public function __construct(
+        private mysqli $db,
+        private string $prefix,
+        private array $rules,
+        private $out,
+        private $log,
+        private string $run = ''
+    ) {
+        $this->scrub = new Wpce_Scrubber();
+        $this->accounts = new Wpce_Accounts($rules['keep_accounts'] ?? []);
+        $this->hash = hash_init('sha256');
+    }
+
+    public function run(): void
+    {
+        $this->begin();
+        $this->load_columns();
+        foreach (['users', 'usermeta', 'posts', 'postmeta', 'options'] as $needed) {
+            if (!isset($this->columns[$this->prefix . $needed])) {
+                throw new Wpce_Error("table {$this->prefix}$needed not found: wrong prefix?");
+            }
+        }
+        $this->write(self::HEADER . ' | tool ' . self::VERSION . ' | run ' . $this->run . ' | prefix ' . $this->prefix . ' | ' . gmdate('Y-m-d\TH:i:s\Z') . "\n");
+        foreach (['NAMES utf8mb4', 'FOREIGN_KEY_CHECKS=0', 'UNIQUE_CHECKS=0', "SQL_MODE='NO_AUTO_VALUE_ON_ZERO'", "TIME_ZONE='+00:00'"] as $set) {
+            $this->write("SET $set;\n");
+        }
+        $this->select_posts();
+
+        // The order matters only for comments before commentmeta and term_taxonomy before terms and termmeta.
+        $special = ['users' => 'users', 'usermeta' => 'usermeta', 'posts' => 'posts', 'postmeta' => 'postmeta', 'comments' => 'comments',
+            'commentmeta' => 'commentmeta', 'term_taxonomy' => 'term_taxonomy', 'terms' => 'terms', 'termmeta' => 'termmeta',
+            'term_relationships' => 'term_relationships', 'options' => 'options'];
+        foreach ($special as $name => $method) {
+            if (isset($this->columns[$this->prefix . $name])) {
+                $this->in_savepoint($name, fn () => $this->{$method}());
+            }
+        }
+        foreach (array_keys($this->columns) as $table) {
+            $name = str_starts_with($table, $this->prefix) ? substr($table, strlen($this->prefix)) : null;
+            if ($name !== null && isset($special[$name])) {
+                continue;
+            }
+            $rule = $name === null ? null : ($this->rules['tables'][$name] ?? null);
+            if ($rule === null) {
+                $this->unknown['tables'][$table] = $this->count_rows($table);
+            } elseif ($rule === 'structure') {
+                $this->create($table);
+                $this->rows[$table] = 0;
+            } else {
+                $this->in_savepoint($name, fn () => $this->other($name, $rule));
+            }
+        }
+        $digest = hash_final(hash_copy($this->hash));
+        $this->write(self::TRAILER . ' | tables ' . count($this->rows) . ' | rows ' . array_sum($this->rows) . " | sha256 $digest\n");
+        if (!fflush($this->out)) {
+            throw new Wpce_Error('the dump could not be written to the end');
+        }
+        $this->report();
+    }
+
+    // --- reading ---------------------------------------------------------------
+
+    private function begin(): void
+    {
+        $this->db->set_charset('utf8mb4');
+        foreach (['net_write_timeout=3600', 'net_read_timeout=3600', 'wait_timeout=28800', 'max_statement_time=0', 'max_execution_time=0'] as $set) {
+            try {
+                $this->db->query("SET SESSION $set");
+            } catch (mysqli_sql_exception) {
+                // MySQL and MariaDB know different names; a limit that stays can only stop the export, not leak.
+            }
+        }
+        $this->db->query("SET SESSION sql_mode='', time_zone='+00:00'");
+        $this->db->query('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        $this->db->query('START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY');
+    }
+
+    /** Frees the lock on the table definition after each table, so that the site can still change its tables. */
+    private function in_savepoint(string $name, callable $do): void
+    {
+        $this->db->query('SAVEPOINT wpce');
+        $do();
+        $this->db->query('ROLLBACK TO SAVEPOINT wpce');
+    }
+
+    private function load_columns(): void
+    {
+        $tables = $this->db->query('SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
+        foreach ($tables->fetch_all() as [$table, $type, $engine, $rows]) {
+            if ($type !== 'BASE TABLE') {
+                $this->unknown['views'][$table] = 0;
+                continue;
+            }
+            $this->columns[$table] = [];
+            $this->estimate[$table] = (int) $rows;
+            if (strcasecmp((string) $engine, 'InnoDB') !== 0) {
+                $this->notes[] = "table $table uses $engine: it is not part of the consistent snapshot";
+            }
+        }
+        $columns = $this->db->query('SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION');
+        foreach ($columns->fetch_all() as [$table, $column, $type, $extra]) {
+            // A generated column is calculated again by the import.
+            if (isset($this->columns[$table]) && !preg_match('/GENERATED|VIRTUAL|PERSISTENT/i', str_ireplace('DEFAULT_GENERATED', '', $extra))) {
+                $this->columns[$table][$column] = strtolower($type);
+            }
+        }
+    }
+
+    private function count_rows(string $table): int
+    {
+        // A big table is only estimated, so that nothing reads it.
+        return $this->estimate[$table] > 100000 ? $this->estimate[$table] : (int) $this->db->query("SELECT COUNT(*) FROM `$table`")->fetch_row()[0];
+    }
+
+    private function rows(string $sql): Generator
+    {
+        $result = $this->db->query($sql, MYSQLI_USE_RESULT);
+        try {
+            while ($row = $result->fetch_assoc()) {
+                yield $row;
+            }
+            if ($this->db->errno) {
+                throw new Wpce_Error('reading stopped: ' . $this->db->error);
+            }
+        } finally {
+            $result->free();
+        }
+    }
+
+    /** Streams the known columns of a table through $change (null leaves the row out) into INSERT statements. */
+    private function export(string $name, array $known, callable $change, string $from = '', string $extra = '', array $silent = []): void
+    {
+        $table = $this->prefix . $name;
+        $this->create($table);
+        $all = $this->columns[$table];
+        $columns = array_intersect_key($all, array_flip($known));
+        foreach (array_diff_key($all, $columns, array_flip($silent)) as $column => $_) {
+            $this->unknown['columns']["$name.$column"] = $this->estimate[$table];
+        }
+        if (!$columns) {
+            throw new Wpce_Error("no known column in $table");
+        }
+        $select = implode(', ', array_map(fn ($c, $type) => $type === 'bit' ? "t.`$c`+0 AS `$c`" : "t.`$c`", array_keys($columns), $columns));
+        $insert = "INSERT INTO `$table` (`" . implode('`,`', array_keys($columns)) . '`) VALUES ';
+        $buffer = '';
+        $count = 0;
+        foreach ($this->rows("SELECT $select$extra FROM `$table` t $from") as $row) {
+            $row = $change($row);
+            if ($row === null) {
+                continue;
+            }
+            $values = [];
+            foreach ($columns as $c => $type) {
+                $values[] = $this->quote($row[$c], $type);
+            }
+            $buffer .= ($buffer === '' ? $insert : ',') . '(' . implode(',', $values) . ')';
+            $count++;
+            if (strlen($buffer) > 500000) {
+                $this->write($buffer . ";\n");
+                $buffer = '';
+            }
+        }
+        if ($buffer !== '') {
+            $this->write($buffer . ";\n");
+        }
+        $this->rows[$table] = $count;
+        ($this->log)("exported $table: $count rows");
+    }
+
+    private function quote(mixed $v, string $type): string
+    {
+        if ($v === null) {
+            return 'NULL';
+        }
+        if (in_array($type, self::NUMBER, true) && is_numeric($v)) {
+            return (string) $v;
+        }
+        if (in_array($type, self::BINARY, true)) {
+            return $v === '' ? "''" : '0x' . bin2hex($v);
+        }
+        return "'" . $this->db->real_escape_string((string) $v) . "'"; // no raw line break: one statement is one line
+    }
+
+    private function create(string $table): void
+    {
+        $sql = $this->db->query("SHOW CREATE TABLE `$table`")->fetch_row()[1];
+        $sql = preg_replace('/\sAUTO_INCREMENT=\d+/', '', $sql);
+        $this->write(preg_replace('/\s*[\r\n]+\s*/', ' ', $sql) . ";\n");
+    }
+
+    private function write(string $s): void
+    {
+        hash_update($this->hash, $s);
+        for ($done = 0, $size = strlen($s); $done < $size; $done += $n) {
+            $n = fwrite($this->out, $done ? substr($s, $done) : $s);
+            if (!$n) {
+                throw new Wpce_Error('nobody reads the dump any more');
+            }
+        }
+    }
+
+    // --- rules -------------------------------------------------------------------
+
+    private function matcher(string $list, string $group = ''): Wpce_Matcher
+    {
+        return $this->matchers["$list/$group"] ??= new Wpce_Matcher(
+            $group === '' ? ($this->rules[$list] ?? []) : array_merge(
+                str_starts_with($group, '=') ? [] : ($this->rules[$list]['*'] ?? []),
+                $this->rules[$list][ltrim($group, '=')] ?? []
+            ),
+            $this->prefix
+        );
+    }
+
+    /** Counts a name that no rule knows. */
+    private function missing(string $kind, string $name): void
+    {
+        $name = Wpce_Text::mask($name);
+        $this->unknown[$kind][$name] = ($this->unknown[$kind][$name] ?? 0) + 1;
+    }
+
+    /** A meta row: true when its key is known. An ACF reference (_name => field_...) follows the field "name". */
+    private function meta(string $list, string $group, array $row, ?callable $is_known = null): bool
+    {
+        $key = (string) $row['meta_key'];
+        $verdict = $this->matcher($list, $group)->decide($key);
+        if ($verdict === 'unknown' && ($key[0] ?? '') === '_' && preg_match('/\A(?:_?field_[0-9a-z]+)+\z/', (string) $row['meta_value'])) {
+            return $this->matcher($list, $group)->decide(substr($key, 1)) === 'keep';
+        }
+        if ($verdict === 'unknown') {
+            $this->missing($list, ltrim($group, '=') === '' ? $key : ltrim($group, '=') . ': ' . $key);
+        }
+        return $verdict === 'keep';
+    }
+
+    // --- tables ------------------------------------------------------------------
+
+    private function known(string $name): array
+    {
+        return explode(' ', self::CORE[$name]);
+    }
+
+    private function users(): void
+    {
+        $this->export('users', $this->known('users'), function (array $u): array {
+            $id = (int) $u['ID'];
+            if ($this->accounts->keeps($u['user_email'])) {
+                $this->kept[$id] = true;
+                $u['user_activation_key'] = ''; // opens the account, like a session
+                return $u;
+            }
+            return array_merge($u, [
+                'user_login' => "user$id", 'user_pass' => '!', 'user_nicename' => "user$id", 'user_email' => "user$id@example.invalid",
+                'user_url' => '', 'user_registered' => substr((string) $u['user_registered'], 0, 7) . '-01 00:00:00',
+                'user_activation_key' => '', 'display_name' => "User $id",
+            ]);
+        });
+        $this->notes[] = count($this->kept) . ' accounts unchanged (keep_accounts)';
+    }
+
+    private function usermeta(): void
+    {
+        $this->export('usermeta', $this->known('usermeta'), function (array $m): ?array {
+            $id = (int) $m['user_id'];
+            $key = (string) $m['meta_key'];
+            if (isset($this->kept[$id])) {
+                $login = preg_match('/session|application_password|two_?factor|2fa|totp|authenticator|backup_code|webauthn|passkey|recovery|magic_?link/i', $key);
+                if ($login || Wpce_Scrubber::is_secret_name($key)) {
+                    return null;
+                }
+                // A saved filter or a notice can hold the address of somebody else.
+                if ($this->accounts->has_foreign_mail((string) $m['meta_value'])) {
+                    $this->notes[] = 'meta of an unchanged account left out, it holds an address of somebody else: ' . Wpce_Text::mask($key);
+                    return null;
+                }
+                return $m;
+            }
+            $fake = ['nickname' => "user$id", 'first_name' => 'User', 'last_name' => (string) $id];
+            if (isset($fake[$key])) {
+                return array_merge($m, ['meta_value' => $fake[$key]]);
+            }
+            if (!$this->meta('usermeta', '', $m)) {
+                return null;
+            }
+            $m['meta_value'] = $this->scrub->value((string) $m['meta_value'], $key);
+            return $m;
+        });
+    }
+
+    /** Decides for every post whether it is exported. Meta, comments, terms and other tables follow this list. */
+    private function select_posts(): void
+    {
+        $types = $this->rules['post_types'];
+        $statuses = array_flip($this->rules['post_statuses']);
+        $seen = $left_out = $attachments = [];
+        foreach ($this->rows("SELECT ID, post_type, post_status, post_parent, post_password = '' AS open FROM `{$this->prefix}posts`") as $p) {
+            $id = (int) $p['ID'];
+            $type = (string) $p['post_type'];
+            $seen[$id] = true;
+            if (!isset($types[$type])) {
+                $this->missing('post_types', $type);
+                continue;
+            }
+            if ($types[$type] === 'skip' || !$p['open']) {
+                $left_out[] = $types[$type] === 'skip' ? $type : 'with a password';
+            } elseif ($type === 'attachment' ? $p['post_status'] !== 'inherit' : !isset($statuses[$p['post_status']])) {
+                $left_out[] = 'not published';
+            } elseif ($type === 'attachment' && (int) $p['post_parent'] > 0) {
+                $attachments[$id] = (int) $p['post_parent'];
+            } else {
+                $this->posts[$id] = $type;
+            }
+        }
+        // A file that was uploaded to a post that is not exported stays out, except when an exported post shows it.
+        foreach ($attachments as $id => $parent) {
+            if (isset($this->posts[$parent]) || !isset($seen[$parent])) {
+                $this->posts[$id] = 'attachment';
+                unset($attachments[$id]);
+            }
+        }
+        if ($attachments) {
+            $this->keep_used_files($attachments);
+        }
+        foreach (array_count_values($left_out) + ['files of posts that are not exported' => count($attachments)] as $why => $n) {
+            $this->notes[] = "posts left out on purpose: $why $n";
+        }
+    }
+
+    /** Keeps the files that an exported post shows: as its image, in a field for images or files, or in its content. */
+    private function keep_used_files(array &$files): void
+    {
+        $where = 'p.post_type IN (' . $this->in_types() . ") AND p.post_type <> 'attachment'";
+        $sources = [
+            "SELECT m.post_id, m.meta_key, m.meta_value FROM `{$this->prefix}posts` p JOIN `{$this->prefix}postmeta` m ON m.post_id = p.ID WHERE $where AND CHAR_LENGTH(m.meta_value) < 2000 AND m.meta_value REGEXP '^[0-9]+$|^a:'",
+            "SELECT p.ID, NULL, p.post_content FROM `{$this->prefix}posts` p WHERE $where",
+        ];
+        foreach ($sources as $sql) {
+            foreach ($this->rows($sql) as $row) {
+                [$post, $key, $text] = array_values($row);
+                $type = $this->posts[(int) $post] ?? null;
+                if ($type === null) {
+                    continue;
+                }
+                if ($key === null) {
+                    preg_match_all('/wp-image-(\d+)|"(?:id|mediaId|image|imageId)":"?(\d+)|\bids="?([\d,]+)/', (string) $text, $m);
+                    $text = implode(',', array_merge($m[1], $m[2], $m[3]));
+                } elseif (!preg_match('/thumbnail_id|image|img|logo|gallery|icon|photo|foto|bild|video|file|pdf|download|media|pic|slider|background/i', $key)
+                    || $this->matcher('postmeta', $type)->decide($key) !== 'keep') {
+                    continue;
+                }
+                preg_match_all('/\d+/', $text, $m);
+                foreach ($m[0] as $id) {
+                    if (isset($files[(int) $id])) {
+                        $this->posts[(int) $id] = 'attachment';
+                        unset($files[(int) $id]);
+                    }
+                }
+            }
+        }
+    }
+
+    private function posts(): void
+    {
+        $this->export('posts', $this->known('posts'), function (array $p): ?array {
+            $type = $this->posts[(int) $p['ID']] ?? null;
+            if ($type === null) {
+                return null;
+            }
+            if ($this->rules['post_types'][$type] === 'settings') {
+                foreach (['post_content', 'post_title', 'post_excerpt', 'post_content_filtered'] as $c) {
+                    $p[$c] = $this->scrub->value((string) $p[$c], $c);
+                }
+            }
+            return $p;
+        }, 'WHERE t.post_type IN (' . $this->in_types() . ')');
+    }
+
+    private function in_types(): string
+    {
+        $types = array_keys(array_filter($this->rules['post_types'], fn ($rule) => $rule !== 'skip'));
+        return implode(',', array_map(fn ($t) => "'" . $this->db->real_escape_string((string) $t) . "'", $types));
+    }
+
+    private function postmeta(): void
+    {
+        // The join only keeps dropped rows on the database server; the decision is the list of exported posts.
+        $join = "JOIN `{$this->prefix}posts` p ON p.ID = t.post_id WHERE p.post_type IN (" . $this->in_types() . ')';
+        $this->export('postmeta', $this->known('postmeta'), function (array $m): ?array {
+            $type = $this->posts[(int) $m['post_id']] ?? null;
+            if ($type === null) {
+                return null;
+            }
+            if ($parts = $this->rules['postmeta_parts']["$type/{$m['meta_key']}"] ?? null) {
+                $value = (string) $m['meta_value'];
+                $m['meta_value'] = Wpce_Parts::keep($value, $parts);
+                $this->scrub->broken += (int) ($value !== '' && $m['meta_value'] === '');
+            } elseif (!$this->meta('postmeta', $type, $m)) {
+                return null;
+            }
+            if ($m['meta_key'] === '_wp_attachment_metadata' && $m['meta_value'] !== null) {
+                $value = Wpce_Photo::clean((string) $m['meta_value']);
+                $m['meta_value'] = (string) $value;
+                $this->scrub->broken += (int) ($value === null);
+            }
+            if ($this->rules['post_types'][$type] === 'settings') {
+                $m['meta_value'] = $this->scrub->value((string) $m['meta_value'], (string) $m['meta_key']);
+            }
+            return $m;
+        }, $join);
+    }
+
+    private function comments(): void
+    {
+        $types = array_flip($this->rules['comment_types']);
+        $this->export('comments', $this->known('comments'), function (array $c) use ($types): ?array {
+            if (!isset($this->posts[(int) $c['comment_post_ID']])) {
+                return null;
+            }
+            if (!isset($types[$c['comment_type']])) {
+                $this->missing('comment_types', (string) $c['comment_type']);
+                return null;
+            }
+            $id = (int) $c['comment_ID'];
+            $this->comments[$id] = true;
+            $c['comment_author_IP'] = $c['comment_agent'] = '';
+            // The account decides: anybody can type such an address into the comment form.
+            if (!isset($this->kept[(int) $c['user_id']])) {
+                $c = array_merge($c, ['comment_author' => "Commenter $id", 'comment_author_email' => "comment$id@example.invalid",
+                    'comment_author_url' => '', 'comment_content' => 'Comment text removed by wp-clean-export.']);
+            }
+            return $c;
+        });
+    }
+
+    private function commentmeta(): void
+    {
+        $this->export('commentmeta', $this->known('commentmeta'),
+            fn (array $m): ?array => isset($this->comments[(int) $m['comment_id']]) && $this->meta('commentmeta', '', $m) ? $m : null);
+    }
+
+    private function term_taxonomy(): void
+    {
+        $rules = $this->rules['taxonomies'];
+        $this->export('term_taxonomy', $this->known('term_taxonomy'), function (array $t) use ($rules): ?array {
+            $rule = $rules[$t['taxonomy']] ?? null;
+            if ($rule === null) {
+                $this->missing('taxonomies', (string) $t['taxonomy']);
+            }
+            if ($rule === null || $rule === 'skip') {
+                return null;
+            }
+            $this->taxonomies[(int) $t['term_taxonomy_id']] = true;
+            $id = (int) $t['term_id'];
+            if ($rule === 'fake' || !isset($this->terms[$id])) {
+                $this->terms[$id] = $t['taxonomy'];
+            }
+            if ($rule === 'fake') {
+                $t['description'] = '';
+            }
+            return $t;
+        });
+    }
+
+    private function is_fake_term(int $id): bool
+    {
+        return $this->rules['taxonomies'][$this->terms[$id]] === 'fake';
+    }
+
+    private function terms(): void
+    {
+        $this->export('terms', $this->known('terms'), function (array $t): ?array {
+            $id = (int) $t['term_id'];
+            if (!isset($this->terms[$id])) {
+                return null;
+            }
+            return $this->is_fake_term($id) ? array_merge($t, ['name' => "Author $id", 'slug' => "author-$id"]) : $t;
+        });
+    }
+
+    private function termmeta(): void
+    {
+        $this->export('termmeta', $this->known('termmeta'), function (array $m): ?array {
+            $id = (int) $m['term_id'];
+            if (!isset($this->terms[$id])) {
+                return null;
+            }
+            // For terms that stand for a person only the keys listed for that taxonomy count, not those for all.
+            return $this->meta('termmeta', ($this->is_fake_term($id) ? '=' : '') . $this->terms[$id], $m) ? $m : null;
+        });
+    }
+
+    private function term_relationships(): void
+    {
+        $this->export('term_relationships', $this->known('term_relationships'),
+            fn (array $r): ?array => isset($this->taxonomies[(int) $r['term_taxonomy_id']], $this->posts[(int) $r['object_id']]) ? $r : null);
+    }
+
+    private function options(): void
+    {
+        $disabled = new Wpce_Matcher($this->rules['disable_plugins'], $this->prefix);
+        $this->export('options', $this->known('options'), function (array $o) use ($disabled): ?array {
+            $name = (string) $o['option_name'];
+            $value = (string) $o['option_value'];
+            $verdict = $this->matcher('options')->decide($name);
+            if ($verdict === 'unknown' && (Wpce_Scrubber::is_secret_name($name) || !Wpce_Text::is_harmless($value))) {
+                $this->missing('options', $name);
+                return null;
+            }
+            if ($verdict === 'skip') {
+                return null;
+            }
+            if ($name === 'active_plugins') {
+                $plugins = unserialize($value, ['allowed_classes' => false]);
+                if (!is_array($plugins)) {
+                    throw new Wpce_Error('the list of active plugins cannot be read');
+                }
+                $off = array_filter($plugins, fn ($p) => $disabled->decide((string) $p) !== 'unknown');
+                $o['option_value'] = serialize(array_values(array_diff($plugins, $off)));
+                if ($off) {
+                    $this->notes[] = 'plugins switched off: ' . implode(', ', $off);
+                }
+                return $o;
+            }
+            $o['option_value'] = $this->scrub->value($value, $name);
+            return $o;
+        }, "WHERE t.option_name NOT LIKE '\\_transient\\_%' AND t.option_name NOT LIKE '\\_site\\_transient\\_%'");
+    }
+
+    /** A table from the rules: "id title note~ !ip" ("~" cleans, "!" empties without a report), "post:column" ties rows to exported posts. */
+    private function other(string $name, string $rule): void
+    {
+        $known = $clean = $silent = [];
+        $post = null;
+        foreach (explode(' ', $rule) as $word) {
+            if ($word[0] === '!') {
+                $silent[] = substr($word, 1);
+                continue;
+            }
+            if (str_starts_with($word, 'post:')) {
+                $post = $word = substr($word, 5);
+            }
+            $known[] = rtrim($word, '~');
+            if (str_ends_with($word, '~')) {
+                $clean[] = rtrim($word, '~');
+            }
+        }
+        $name_column = array_values(array_intersect(['meta_key', 'key', 'name'], $known, array_keys($this->columns[$this->prefix . $name])))[0] ?? null;
+        $this->export($name, $known, function (array $r) use ($clean, $post, $name_column): ?array {
+            if ($post !== null && !isset($this->posts[(int) $r[$post]])) {
+                return null;
+            }
+            foreach ($clean as $c) {
+                if (isset($r[$c])) {
+                    // In a table of names and values, the name says what the value is.
+                    $r[$c] = $this->scrub->value((string) $r[$c], in_array($c, ['value', 'meta_value'], true) && $name_column ? (string) $r[$name_column] : $c);
+                }
+            }
+            return $r;
+        }, '', '', $silent);
+    }
+
+    private function report(): void
+    {
+        $log = $this->log;
+        foreach ($this->notes as $note) {
+            $log("note: $note");
+        }
+        if ($this->scrub->broken) {
+            $log("note: {$this->scrub->broken} values could not be read and are now empty");
+        }
+        $labels = ['tables' => 'tables', 'views' => 'views', 'columns' => 'columns (exported empty)', 'post_types' => 'post types', 'comment_types' => 'comment types',
+            'taxonomies' => 'taxonomies', 'postmeta' => 'post meta keys', 'usermeta' => 'user meta keys', 'termmeta' => 'term meta keys',
+            'commentmeta' => 'comment meta keys', 'options' => 'options'];
+        foreach ($labels as $kind => $label) {
+            if (!empty($this->unknown[$kind])) {
+                arsort($this->unknown[$kind]);
+                $log("UNKNOWN $label, left out (rows):");
+                foreach ($this->unknown[$kind] as $name => $n) {
+                    $log("    $name ($n)");
+                }
+            }
+        }
+        $log('done: ' . count($this->rows) . ' tables, ' . array_sum($this->rows) . ' rows, peak memory ' . round(memory_get_peak_usage(true) / 1048576) . ' MB');
+    }
+}
+
+final class Wpce_Connection
+{
+    /** Connects like WordPress does: host, host:port, host:/socket, [ipv6]:port. */
+    public static function open(string $host, string $user, string $password, string $name, int $flags = 0): mysqli
+    {
+        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+        $port = $socket = null;
+        if (($at = strpos($host, ':/')) !== false) {
+            $socket = substr($host, $at + 1);
+            $host = substr($host, 0, $at) ?: 'localhost';
+        } elseif (preg_match('/\A\[?([0-9a-f:]*:[0-9a-f:]*:[0-9a-f:]*)\]?(?::(\d+))?\z/i', $host, $m) || preg_match('/\A([^:]*):(\d+)\z/', $host, $m)) {
+            $host = $m[1];
+            $port = isset($m[2]) ? (int) $m[2] : null;
+        }
+        $db = mysqli_init();
+        $db->real_connect($host, $user, $password, $name, $port, $socket, $flags);
+        return $db;
+    }
+}
+
+/** Runs inside "wp eval-file - --skip-wordpress". */
+function wpce_main(array $payload): void
+{
+    ini_set('display_errors', 'stderr');
+    ini_set('log_errors', '0');
+    $log = static function (string $line): void {
+        fwrite(STDERR, "wp-clean-export: $line\n");
+    };
+    ob_start(static fn (string $s): string => ''); // whatever wp-config.php prints must not reach the dump
+    try {
+        $config = WP_CLI::get_runner()->get_wp_config_code();
+        $prefix = (static function () use ($config): string {
+            eval($config);
+            return (string) ($table_prefix ?? $GLOBALS['table_prefix'] ?? '');
+        })();
+        if (defined('MULTISITE') && MULTISITE) {
+            throw new Wpce_Error('this is a multisite: not supported');
+        }
+        if ($prefix === '') {
+            throw new Wpce_Error('wp-config.php sets no table prefix');
+        }
+        // From here on a PHP warning stops the export: its text could hold a value, and its cause is not understood.
+        set_error_handler(static function (int $level, string $message, string $file, int $line): never {
+            throw new Wpce_Error("PHP warning of level $level in line $line");
+        });
+        $flags = defined('MYSQL_CLIENT_FLAGS') ? (int) MYSQL_CLIENT_FLAGS : 0;
+        $db = Wpce_Connection::open(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME, $flags);
+        (new Wpce_Exporter($db, $prefix, $payload['rules'], STDOUT, $log, $payload['run']))->run();
+    } catch (Throwable $e) {
+        // The message can hold a value ("Duplicate entry 'anna@...'"), so only known messages are shown in full.
+        $log('FAILED, the dump is not complete: ' . ($e instanceof Wpce_Error ? $e->getMessage() : get_class($e) . ' code ' . $e->getCode()) . ' at line ' . $e->getLine());
+        exit(1);
+    }
+    exit(0);
+}
+
+/** The rules that the local command filled in, or null in the file as it is in the package. */
+function wpce_payload(): ?array
+{
+    return json_decode((string) base64_decode('@@WPCE_PAYLOAD@@', true), true);
+}
+
+if (($wpce_payload = wpce_payload()) !== null) {
+    wpce_main($wpce_payload);
+}

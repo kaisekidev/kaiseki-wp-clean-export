@@ -1,0 +1,20 @@
+# The part that runs on the server, checked against the oldest PHP version that it supports there. The level is lower than for
+# the rest: this file reads its rows from mysqli, which has no types for them.
+parameters:
+    level: 5
+    phpVersion: 80100
+    paths:
+        - server
+    bootstrapFiles:
+        - tests/wp-config-stub.php
+    strictRules:
+        allRules: false
+    ignoreErrors:
+        # eval() of wp-config.php sets this variable
+        - identifier: nullCoalesce.variable
+          path: server/export.php
+          count: 1
+        # the local command writes the rules into the text of this file
+        - identifier: return.unusedType
+          path: server/export.php
+          count: 1

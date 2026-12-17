@@ -1,0 +1,244 @@
+# kaiseki/wp-clean-export
+
+Makes a local copy of a WordPress database without personal data.
+
+The clean-up happens on the server, while the data is read. Personal data never leaves the server, and the tool writes nothing there: it sends one PHP file through SSH into WP-CLI, and a clean SQL dump comes back. The package itself is not installed on the server.
+
+## Installation
+
+```bash
+composer require --dev kaiseki/wp-clean-export
+```
+
+You need PHP 8.2 or newer with `mysqli` on your machine, PHP 8.1 or newer and WP-CLI on the server, and a local MySQL or MariaDB database.
+
+## Use
+
+Run the command in the folder of the project. **`pull` and `import` empty the local database.**
+
+```bash
+DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
+  vendor/bin/wp-clean-export pull --ssh=user@server.example --path=/path/to/site
+```
+
+| Command | What it does |
+|---|---|
+| `pull` | export, check the dump, empty the local database, import, search it for addresses |
+| `export --out=FILE` | only write the clean dump |
+| `import FILE` | empty the local database and import a clean dump; a dump of another tool is refused |
+| `check` | search a local database for addresses (set `DB_PREFIX` when it is not `wp_`) |
+
+| Option | What it is |
+|---|---|
+| `--ssh=USER@HOST` | the SSH login |
+| `--path=DIR` | the folder on the server where `wp` works |
+| `--port=N` | the SSH port |
+| `--wp="php8.3 /usr/local/bin/wp"` | the WP-CLI command on the server, when it is not `wp` |
+| `--command="…"` | instead of the four options above: any command that runs `wp eval-file - --skip-wordpress` for the site |
+| `--site=FILE` | the rules of the site; without it, the tool reads `config/clean-export.php` in the current folder |
+| `--db-host`, `--db-name`, `--db-user` | the local database, when it is not in `DB_HOST`, `DB_NAME` and `DB_USER`; the password comes only from `DB_PASSWORD` |
+| `--allow-remote-db` | allows a database host that does not look local |
+| `--report=FILE` | also writes the messages of the exporter to a file |
+| `--redact=DIR` | also looks for names, see [below](#look-for-names-optional) |
+
+The command stops at the first problem. A dump that is cut off, damaged or not made by this tool never touches the database. When the import or the check after it fails, the database is empty afterwards, never half clean. Commands that use the local database refuse to run where `WP_ENV` is `production` or `staging`, and on a database that is not on this machine.
+
+### In a script of the project
+
+The connection is not a part of the site file, because the scripts of a project usually have these values already, also for other tasks such as the copy of the uploads. So there is one place for them:
+
+```bash
+source .env
+source scripts/variables.sh
+export WP_ENV DB_HOST DB_NAME DB_USER DB_PASSWORD
+
+vendor/bin/wp-clean-export pull --ssh="$SSH_LOGIN" --port="$SSH_PORT" --path="$PRODUCTION_PATH" --wp="$WP_CLI_CMD" || exit 1
+```
+
+`export` is necessary: `source` alone does not pass the variables on to the command.
+
+## What you get
+
+- **Users.** Every account keeps its ID and roles and gets an invented name, login and address and a password that cannot work. Only an account that the site file names in `keep_accounts` stays as it is and can log in. Sessions, application passwords and reset keys go for everybody.
+- **Content.** Published posts stay unchanged. Drafts, private posts, posts with a password, revisions and form entries are left out, with their meta. A file that belongs to such a post is left out too, except when an exported post shows it.
+- **Pictures.** The photo fields that WordPress reads out of a picture (credit, copyright, caption, title, keywords …) stay, but addresses in them become `redacted@example.invalid`.
+- **Comments.** The comments of exported posts keep their place and status. Text, name, address and web page are replaced, except for comments by an account that stays. IP address and browser are emptied for all.
+- **Settings.** Addresses become `redacted@example.invalid`. Passwords, keys and tokens are emptied. Serialized values and JSON stay valid.
+- **Logs, carts, orders, statistics, queues, search logs, indexes.** The tables are there and empty.
+- **Mail.** Plugins that send mail through a service or copy data to one are switched off, and their settings are left out.
+
+## The site file
+
+The built-in rules for WordPress and common plugins are in [resources/rules.php](resources/rules.php). What a site needs on top is in its own file `config/clean-export.php`. It returns an array of lists, with no code for the tool to run. This is a complete example for an invented site, a guide to museums:
+
+```php
+<?php
+
+return [
+    // These accounts stay as they are and can log in: a domain, or one whole address.
+    'keep_accounts' => ['agency.example', 'editor@museum-guide.example'],
+
+    // Tables without the prefix: 'structure' for an empty table, or the columns to export.
+    'tables' => [
+        'guide_searches' => 'structure',
+        'guide_prices' => 'id post:museum_id title amount note~ !internal_note',
+    ],
+
+    // content: unchanged. settings: without addresses and secrets. skip: left out.
+    'post_types' => [
+        'museum' => 'content',
+        'guide_form' => 'settings',
+        'booking' => 'skip',
+    ],
+
+    // Meta keys per post type. '*' is for all post types.
+    'postmeta' => [
+        '*' => ['subtitle', 'header_*'],
+        'museum' => ['opening_*', 'gallery', '!curator_phone'],
+        'guide_form' => ['fields', 'recipient'],
+    ],
+
+    // One record that mixes public and private data: only these parts stay.
+    'postmeta_parts' => [
+        'museum/source_record' => [
+            'title',
+            'contact.phone if contact.show_phone=1',
+            'hours.#.text if hours.#.kind=regular|holiday',
+            'rooms.#.note if rooms.#.id in open_rooms.#',
+        ],
+    ],
+
+    // keep: unchanged. fake: the term stands for a person and gets an invented name. skip: left out.
+    'taxonomies' => [
+        'region' => 'keep',
+        'curator' => 'fake',
+    ],
+    'termmeta' => [
+        'region' => ['map_colour'],
+    ],
+
+    'usermeta' => ['favourite_region'],
+    'options' => ['museumtheme_*', '!museumtheme_newsletter_*'],
+];
+```
+
+Without a site file only the built-in rules count. That is safe: it exports less, and no account stays.
+
+### The parts
+
+| Part | Form | Meaning |
+|---|---|---|
+| `keep_accounts` | list | The accounts that stay. `agency.example` means every address at exactly this domain, not at a subdomain. `editor@museum-guide.example` means exactly this account. There is no default. An address with a second `@`, a space or anything behind the domain never matches. Do not name the domain of a public mail service |
+| `tables` | `name => rule` | See [Tables](#tables) |
+| `post_types` | `name => content, settings or skip` | What happens to posts of this type |
+| `post_statuses` | list | More statuses to export. Built in is only `publish`: what you add here is usually not public |
+| `postmeta` | `post type => list` | The meta keys to export. The post type must have a rule in `post_types` that exports it |
+| `postmeta_parts` | `post type/key => list` | See [Parts of a record](#parts-of-a-record) |
+| `taxonomies` | `name => keep, fake or skip` | What happens to terms of this taxonomy |
+| `termmeta` | `taxonomy => list` | The meta keys to export. `*` is for all taxonomies, but not for those with `fake`: they export only the keys in their own list |
+| `usermeta` | list | The meta keys to export for accounts that are made up, after cleaning. An account that stays keeps all its meta, except login secrets and values that hold the address of somebody else |
+| `comment_types`, `commentmeta` | list | More types of comments and meta keys to export |
+| `options` | list | The options to export, after cleaning |
+| `disable_plugins` | list | Plugins to take off the list of active plugins, as `folder/*` |
+| `emails_allowed` | list | Places where the check after the import accepts addresses, as `table.column` without the prefix. Use it only for a place that is public on the site |
+
+### How the rules work
+
+- The site file adds to the built-in rules and can override them.
+- In a list, `*` stands for any text, and `{prefix}` for the table prefix. `!name` means: known and left out on purpose, so the report does not name it.
+- An exact name wins over a name with `*`. Among exact names the last one wins, so the site file wins over the built-in rules. Among names with `*`, one with `!` wins.
+- So write the exact name to export something that a built-in `!name_*` leaves out, and `!name` to leave out something that is built in.
+- The names of tables, post types and taxonomies are written in full, without `*`.
+- The reference of an ACF field (`_name`) follows the field `name`.
+- A mistake stops the run before the server is asked: an unknown part, a rule that does not exist, meta keys for a post type that no rule exports, `*` alone, a condition that cannot be read. A misspelled table, key or column cannot be recognised there. It exports nothing, and the correct name appears in the report.
+
+### Tables
+
+A table without a rule is not exported. `'structure'` makes the table without rows. Otherwise write the columns, with one space between them:
+
+| Column | Meaning |
+|---|---|
+| `title` | exported unchanged |
+| `note~` | exported without addresses and secrets |
+| `!internal_note` | known, and exported empty |
+| `post:museum_id` | exported, but the row only when the post with this ID is exported |
+
+A column that the rule does not name is exported empty, and the report names it. The tables of WordPress itself have fixed rules: use `postmeta`, `options` and the other parts for them.
+
+### Parts of a record
+
+Some sites store a whole record in one serialized meta value, with public and private data in it. `postmeta_parts` names the parts that stay. Every other text becomes empty, every other number 0. Nothing is made up.
+
+- The path has dots between the keys. `#` stands for a number and `*` for anything.
+- `… if path=a|b` keeps the part only when the value is `a` or `b`. `!=` is the opposite. `*` is allowed in the value.
+- `… if path in other.path` keeps the part only when the value is one of the values at the other path.
+- A `#` in the path before `=`, `!=` or `in` means the same entry as the `#` in the part. So `rooms.#.note if rooms.#.id in open_rooms.#` decides for each room on its own.
+- A part has at most one condition.
+- **In doubt the part goes:** when the value that decides is not in the record, the part is emptied, also with `!=`. A record that cannot be read becomes empty.
+
+What stays here stays as it is, also an email address or a phone number.
+
+## What is not known is left out
+
+A table, column, post type, status, meta key, taxonomy or option that no rule names is **not exported**. The report lists it as `UNKNOWN` with the number of rows. Numbers in names are shown as `#`, and addresses in names are hidden. An unknown option is exported only when its value is a switch, a small number, a version, a time stamp or a colour.
+
+Review the list once per site, and again when the site gets a new plugin:
+
+1. Write it to a file. This does not touch the local database: `vendor/bin/wp-clean-export export --ssh=… --path=… --out=clean.sql --report=report.txt`.
+2. Start with the post types, taxonomies and tables. Then run the command again: the meta keys of a new post type are in the report only now.
+3. For each name find out what it holds: read the code of the theme or plugin that writes it, not the name alone. Then decide with the rule below.
+4. Write a name that the site needs into the site file. Write a name that must not be exported with `!`, or with `skip` or `'structure'`. Then the report gets shorter, and a new name is easy to see.
+5. When you do not know what a name holds, leave it. It stays in the report and out of the copy.
+
+**The rule for what may stay: data that the site shows to every visitor may stay. Data that is not shown publicly must go. In doubt it goes.**
+
+- Public means that a visitor without a login can see it: on a page, in a list, a map, the search or the public JSON (`/wp-json/`). Read it in the theme, then look at the public site. That a post is published is not enough: its fields can hold more than its page shows.
+- Decide per record, not only per field name. A field that some records show and others hide needs a condition in `postmeta_parts`. When the data in the record does not decide it, leave the field out and say so in a comment.
+- The rule is for published content. Settings, accounts, comments and form entries are cleaned as before, also when a part of them is public.
+
+Then open the site with its theme and plugins active, also one page of each type. **A plugin or theme can stop a page when a setting or field is missing.** A test with WP-CLI without plugins does not show it. The error log names the place, and the report names the setting.
+
+## Look for names (optional)
+
+`--redact=DIR` also looks for names of people in the texts of settings and forms, with the Desert Ant Redact model on this machine. `DIR` is a folder that has `@desert-ant-labs/redact` in its `node_modules`. It needs Node.js.
+
+A hit is only a hint, with many false ones: check the place by hand. It never stops an import. The model gives no error when it cannot work, for example in a sandbox, so it has to find an invented name before and after each run; if it does not, you see a warning. The text stays on this machine. According to the vendor, the library reports to them that it was loaded, without content.
+
+## What this does not protect against
+
+- **Published content is not changed.** A name, an address or a phone number that is public on the site is also in the copy. "Public" is the state of the database that you export: what was taken off the site later is still in an older copy.
+- **Names and phone numbers in free text of settings** can stay, for example in the text of an automatic mail or in the title of a form. Rules remove email addresses and keys there, but do not recognise a name or a phone number. The same is true for the photo fields of a picture.
+- **A wrong rule.** When a site file keeps a key that holds personal data without an address, the check does not see it. The check finds email addresses, accounts that are not invented, and login secrets.
+- **Files.** The tool copies the database only. Uploads can hold personal data too.
+- **Access to the server.** Who can log in to the server can still read everything there.
+- **Mail settings outside the database.** Mail settings in `.env` or `wp-config.php` are not changed. Use local ones.
+
+It does not support multisite. Tables that are not InnoDB are exported, but are not part of the consistent snapshot. A dump from MySQL 8 can name a collation that an older MariaDB does not know; the import then stops.
+
+## After the import
+
+1. Before anything opens the site, make sure that mail goes to a local mail catcher and switch off the plugins that only production needs: `wp plugin deactivate … --skip-plugins --skip-themes`. Keep Borlabs Cookie active until step 2 is done when you want to use it locally.
+2. The site address is still the one of production: run `wp search-replace`. It changes the settings of Borlabs Cookie only while that plugin is active.
+3. Licence keys, captcha keys and keys of other services are empty. A form with a captcha does not work until you enter a test key, and ShopWP shows no products until you connect it to a shop. WP Rocket stops every page when `WP_ROCKET_EMAIL` is read from the environment and empty: set any invented address.
+4. Indexes that plugins build (Yoast, Relevanssi, Search & Filter) are empty: rebuild the ones you need. For Search & Filter Pro, whose lists stay empty until then: `wp eval-file - < vendor/kaiseki/wp-clean-export/after-import/search-filter-index.php`. Yoast refuses this outside production. For one run you can allow it: `wp yoast index --reindex --skip-confirmation --exec='WP_CLI::add_wp_hook("Yoast\\WP\\SEO\\should_index_indexables", "__return_true");'`
+
+## Development
+
+```bash
+composer install
+composer check   # check-deps, cs-check, phpstan, phpunit
+```
+
+[server/export.php](server/export.php) is the part that runs on the server. It must stay one file that needs nothing else, and valid for PHP 8.1: `composer phpstan` checks it against that version.
+
+The integration tests run the whole path on an invented site, with a fake `ssh` and the WP-CLI from `vendor/`. They need a MySQL or MariaDB server and are skipped without one. They make and drop the databases `wpce_test_src` and `wpce_test_dst`:
+
+```bash
+WPCE_TEST_HOST=127.0.0.1:3306 WPCE_TEST_USER=root WPCE_TEST_PASSWORD=root composer phpunit
+```
+
+Tests use invented data only. Rules, names and data of a real site do not belong in this repository.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

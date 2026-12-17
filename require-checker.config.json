@@ -1,0 +1,32 @@
+{
+    "symbol-whitelist" : [
+        "null", "true", "false",
+        "static", "self", "parent",
+        "array", "string", "int", "float", "bool", "iterable", "callable", "void", "object", "mixed", "never",
+        "pcntl_async_signals",
+        "pcntl_signal",
+        "SIGHUP",
+        "SIGINT",
+        "SIGTERM",
+        "DB_HOST",
+        "DB_NAME",
+        "DB_PASSWORD",
+        "DB_USER",
+        "MULTISITE",
+        "MYSQL_CLIENT_FLAGS",
+        "WP_CLI"
+    ],
+    "php-core-extensions" : [
+        "Core",
+        "date",
+        "hash",
+        "json",
+        "pcre",
+        "random",
+        "Phar",
+        "Reflection",
+        "SPL",
+        "standard"
+    ],
+    "scan-files": []
+}

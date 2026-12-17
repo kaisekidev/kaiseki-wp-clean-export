@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Kaiseki\Test\WordPress\CleanExport\Unit;
+
+use Kaiseki\WordPress\CleanExport\Export;
+use Kaiseki\WordPress\CleanExport\Rules;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Wpce_Error;
+
+use function count;
+use function file_get_contents;
+use function preg_match;
+
+final class RulesTest extends TestCase
+{
+    public function testTheBuiltInRulesKeepNoAccount(): void
+    {
+        self::assertSame([], Rules::load(null)->list('keep_accounts'));
+    }
+
+    public function testTheBuiltInRulesPassTheCheckForASiteFile(): void
+    {
+        $rules = Rules::builtIn()->all();
+        self::assertGreaterThan(100, count($rules['tables']));
+        self::assertSame($rules['post_types'], Rules::builtIn()->with($rules)->all()['post_types']);
+    }
+
+    public function testASiteAddsToTheBuiltInRulesAndWinsOverThem(): void
+    {
+        $builtIn = Rules::builtIn()->all();
+        $rules = Rules::builtIn()->with([
+            'keep_accounts' => ['agency.example', "anna.o'neil+wp@client.example"],
+            'tables' => ['links' => 'link_id link_name', 'my_log' => 'structure'],
+            'post_types' => ['museum' => 'content', 'product' => 'skip'],
+            'postmeta' => ['*' => ['summary'], 'museum' => ['opening_*', '!curator_note']],
+            'postmeta_parts' => ['museum/record' => ['a.#.b if a.#.c!=x|y', 'a', 'b.* if c in d.#']],
+            'termmeta' => ['category' => ['colour']],
+            'usermeta' => ['favourite_colour'],
+            'post_statuses' => ['archive'],
+        ])->all();
+
+        self::assertSame(['agency.example', "anna.o'neil+wp@client.example"], $rules['keep_accounts']);
+        self::assertSame('link_id link_name', $rules['tables']['links']);
+        self::assertSame('structure', $rules['tables']['my_log']);
+        self::assertSame('structure', $rules['tables']['gf_entry']);
+        self::assertSame('skip', $rules['post_types']['product']);
+        self::assertSame('content', $rules['post_types']['page']);
+        self::assertIsArray($builtIn['postmeta']['*']);
+        self::assertSame([...$builtIn['postmeta']['*'], 'summary'], $rules['postmeta']['*']);
+        self::assertSame(['opening_*', '!curator_note'], $rules['postmeta']['museum']);
+        self::assertSame(['colour'], $rules['termmeta']['category']);
+        self::assertSame([...$builtIn['usermeta'], 'favourite_colour'], $rules['usermeta']);
+        self::assertSame(['publish', 'archive'], $rules['post_statuses']);
+    }
+
+    /**
+     * @param array<array-key, mixed> $site
+     */
+    #[DataProvider('mistakes')]
+    public function testAMistakeInASiteFileIsAnErrorAndNotASilentGap(array $site, string $message): void
+    {
+        $this->expectException(Wpce_Error::class);
+        $this->expectExceptionMessage($message);
+        Rules::builtIn()->with($site);
+    }
+
+    /**
+     * @return iterable<string, array{array<array-key, mixed>, string}>
+     */
+    public static function mistakes(): iterable
+    {
+        yield 'misspelled part' => [['post_meta' => []], 'unknown part in the site file: post_meta'];
+        yield 'part without a name' => [[['usermeta']], 'unknown part in the site file: 0'];
+        yield 'part that is no array' => [['options' => 'my_*'], 'options: write an array'];
+        yield 'account with @' => [['keep_accounts' => ['@agency.example']], 'keep_accounts'];
+        yield 'account with a second @' => [['keep_accounts' => ['x@client.example@agency.example']], 'keep_accounts'];
+        yield 'two accounts in one entry' => [['keep_accounts' => ['x@client.example,y@client.example']], 'keep_accounts'];
+        yield 'account with a name' => [['keep_accounts' => ['Anna <anna@client.example>']], 'keep_accounts'];
+        yield 'address with a wildcard' => [['keep_accounts' => ['*@client.example']], 'keep_accounts'];
+        yield 'address without a domain' => [['keep_accounts' => ['anna@client']], 'keep_accounts'];
+        yield 'account with a wildcard' => [['keep_accounts' => ['*.example']], 'keep_accounts'];
+        yield 'account with a space' => [['keep_accounts' => ['agency.example ']], 'keep_accounts'];
+        yield 'account with a line break' => [['keep_accounts' => ["agency.example\n"]], 'keep_accounts'];
+        yield 'account with a top-level domain only' => [['keep_accounts' => ['example']], 'keep_accounts'];
+        yield 'account that is no text' => [['keep_accounts' => [true]], 'keep_accounts'];
+        yield 'misspelled structure' => [['tables' => ['my_log' => 'structur']], 'table my_log'];
+        yield 'table rule with two spaces' => [['tables' => ['my_log' => 'id  note']], 'table my_log'];
+        yield 'table rule that is no text' => [['tables' => ['my_log' => ['id', 'note']]], 'table my_log'];
+        yield 'table with a wildcard' => [['tables' => ['my_*' => 'structure']], 'write the whole name'];
+        yield 'core table' => [['tables' => ['users' => 'ID user_email']], 'the table users has fixed rules'];
+        yield 'misspelled post type rule' => [['post_types' => ['museum' => 'yes']], 'use one of content, settings, skip'];
+        yield 'post types as a list' => [['post_types' => ['museum']], 'use one of content, settings, skip'];
+        yield 'misspelled taxonomy rule' => [['taxonomies' => ['room' => 'content']], 'use one of keep, fake, skip'];
+        yield 'keys without a group' => [['postmeta' => ['opening_*']], 'postmeta: write the keys per group'];
+        yield 'keys as one text' => [['postmeta' => ['page' => 'opening_*']], 'postmeta: write the keys per group'];
+        yield 'keys of an unknown post type' => [['postmeta' => ['musuem' => ['a']]], 'no rule in post_types exports this post type'];
+        yield 'keys of a post type that is left out' => [['postmeta' => ['revision' => ['a']]], 'no rule in post_types exports this post type'];
+        yield 'keys of an unknown taxonomy' => [['termmeta' => ['romo' => ['a']]], 'no rule in taxonomies exports this taxonomy'];
+        yield 'everything' => [['postmeta' => ['*' => ['*']]], 'postmeta, *: not allowed'];
+        yield 'everything, in another way' => [['options' => ['**']], 'options: not allowed'];
+        yield 'no report' => [['options' => ['!*']], 'options: not allowed'];
+        yield 'empty name' => [['usermeta' => ['']], 'usermeta: not allowed'];
+        yield 'list with keys' => [['usermeta' => ['colour' => 'keep']], 'usermeta: write a plain list'];
+        yield 'name that is no text' => [['usermeta' => [5]], 'usermeta: not allowed'];
+        yield 'parts without a post type' => [['postmeta_parts' => ['record' => ['a']]], "write 'post_type/key'"];
+        yield 'parts with a wildcard' => [['postmeta_parts' => ['page/rec*' => ['a']]], "write 'post_type/key'"];
+        yield 'parts of an unknown post type' => [['postmeta_parts' => ['musuem/record' => ['a']]], 'no rule in post_types exports this post type'];
+        foreach (['a if', 'a if b', 'a if b=', 'a b', '', 'a if b in', 'a if b=c if d=e'] as $part) {
+            yield "part \"$part\"" => [['postmeta_parts' => ['page/record' => [$part]]], 'cannot read the part'];
+        }
+    }
+
+    public function testTheExampleInTheReadmeIsValid(): void
+    {
+        self::assertSame(1, preg_match('/^```php\n<\?php\n(.*?)^```/ms', (string)file_get_contents(__DIR__ . '/../../README.md'), $m));
+        $site = eval($m[1]);
+        self::assertIsArray($site);
+        self::assertSame('content', Rules::builtIn()->with($site)->postType('museum'));
+    }
+
+    public function testAMissingSiteFileIsAnError(): void
+    {
+        $this->expectException(Wpce_Error::class);
+        $this->expectExceptionMessage('site file not found: no-such-file.php');
+        Rules::load('no-such-file.php');
+    }
+
+    public function testTheSshCommandQuotesWhatComesFromOutside(): void
+    {
+        self::assertSame(
+            "ssh -C -p '2222' 'me@host.example' 'cd ~/'\\''my site'\\'' && wp eval-file - --skip-wordpress --skip-packages'",
+            Export::sshCommand(['ssh' => 'me@host.example', 'port' => '2222', 'path' => '~/my site']),
+        );
+        self::assertSame(
+            "ssh -C 'me@host.example' 'cd '\\''/var/www/site'\\'' && php8.3 wp.phar eval-file - --skip-wordpress --skip-packages'",
+            Export::sshCommand(['ssh' => 'me@host.example', 'path' => '/var/www/site', 'wp' => 'php8.3 wp.phar']),
+        );
+    }
+}
