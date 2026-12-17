@@ -10,13 +10,16 @@ use Wpce_Error;
 
 use function array_slice;
 use function count;
+use function file_exists;
 use function filesize;
 use function function_exists;
 use function fwrite;
 use function getenv;
+use function ignore_user_abort;
 use function in_array;
 use function ini_set;
 use function is_file;
+use function is_link;
 use function pcntl_async_signals;
 use function pcntl_signal;
 use function preg_match;
@@ -53,7 +56,7 @@ source  --ssh=USER@HOST --path=DIR [--port=N] [--wp="COMMAND"]     DIR is the fo
         --command="COMMAND"                                        or any command that runs: wp eval-file - --skip-wordpress
 target  DB_HOST, DB_NAME, DB_USER, DB_PASSWORD from the environment, or --db-host, --db-name, --db-user
         --allow-remote-db                                          when the database host is not this machine
-        WP_ENV or WP_ENVIRONMENT_TYPE must name a local site       local, development, dev, test or testing
+        WP_ENV or WP_ENVIRONMENT_TYPE must name a local site       local, development or dev
 both    --site=FILE      the rules of this site; without it config/clean-export.php in the current folder
         --redact=DIR     also look for names in settings and forms, with the model in DIR (see README.md); a warning only
         --report=FILE    also write the messages of the exporter to FILE
@@ -69,6 +72,7 @@ TXT;
     public function run(array $argv): int
     {
         self::listenForSignals();
+        ignore_user_abort(true); // or PHP ends without a clean-up when nobody reads the output any more
 
         try {
             $action = $argv[0] ?? '';
@@ -83,6 +87,9 @@ TXT;
             $rules = self::rules($options['site'] ?? null);
             if ($action === 'export') {
                 $out = $options['out'] ?? throw new Wpce_Error('where to? use --out=FILE');
+                if (is_link($out) || (file_exists($out) && !is_file($out))) {
+                    throw new Wpce_Error("--out must be a new or a normal file: $out"); // rename() would replace a link or a device
+                }
                 $this->fetch($options, $rules, "$out.part");
                 // Only now: a dump that was there before stays when the export fails.
                 if (!rename("$out.part", $out)) {

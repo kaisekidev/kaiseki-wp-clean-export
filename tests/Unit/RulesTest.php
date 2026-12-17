@@ -188,11 +188,11 @@ final class RulesTest extends TestCase
     public function testTheSshCommandQuotesWhatComesFromOutside(): void
     {
         self::assertSame(
-            "ssh -C -p '2222' -- 'me@host.example' 'cd ~/'\\''my site'\\'' && wp eval-file - --skip-wordpress --skip-packages'",
+            "exec ssh -C -p '2222' -- 'me@host.example' 'cd ~/'\\''my site'\\'' && wp eval-file - --skip-wordpress --skip-packages'",
             Export::sshCommand(['ssh' => 'me@host.example', 'port' => '2222', 'path' => '~/my site']),
         );
         self::assertSame(
-            "ssh -C -- 'me@host.example' 'cd '\\''/var/www/site'\\'' && php8.3 wp.phar eval-file - --skip-wordpress --skip-packages'",
+            "exec ssh -C -- 'me@host.example' 'cd '\\''/var/www/site'\\'' && php8.3 wp.phar eval-file - --skip-wordpress --skip-packages'",
             Export::sshCommand(['ssh' => 'me@host.example', 'path' => '/var/www/site', 'wp' => 'php8.3 wp.phar']),
         );
     }

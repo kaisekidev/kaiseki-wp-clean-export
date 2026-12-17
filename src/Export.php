@@ -52,9 +52,10 @@ final class Export
             ? '~/' . escapeshellarg(substr($options['path'], 2))
             : escapeshellarg($options['path']);
         $remote = "cd $path && " . ($options['wp'] ?? 'wp') . ' eval-file - --skip-wordpress --skip-packages';
+        // "exec": ssh takes the place of the shell, so that a stop ends it and not only the shell.
         $port = isset($options['port']) ? ' -p ' . escapeshellarg($options['port']) : '';
 
-        return "ssh -C$port -- " . escapeshellarg($options['ssh']) . ' ' . escapeshellarg($remote);
+        return "exec ssh -C$port -- " . escapeshellarg($options['ssh']) . ' ' . escapeshellarg($remote);
     }
 
     /**

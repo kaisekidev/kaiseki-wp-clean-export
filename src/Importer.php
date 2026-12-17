@@ -28,6 +28,8 @@ final class Importer
             throw new Wpce_Error('the local database is the one that the dump was made of');
         }
 
+        $check = null;
+
         try {
             $database->mark();
             $database->empty();
@@ -43,8 +45,6 @@ final class Importer
             }
             $check = LeakCheck::run($database, $info['prefix'], $rules);
             if ($check->failed()) {
-                $check->print();
-
                 throw new Wpce_Error('the leak check failed');
             }
             $database->unmark();
@@ -59,6 +59,7 @@ final class Importer
             } catch (Throwable) {
                 $state = 'The database could NOT be emptied: do it by hand.';
             }
+            $check?->print(); // only now: nobody may read the output any more
             if ($e instanceof Interrupted) {
                 throw new Interrupted($e->getMessage() . ". $state");
             }

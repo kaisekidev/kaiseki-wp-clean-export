@@ -34,8 +34,8 @@ final class Database
 {
     private const LOCAL_HOST = '/\A(?:(?:localhost|127\.0\.0\.1|db|ddev-[\w\-]+-db|\[::1\])(?::\d+)?|(?:localhost)?:\/[^:]*|::1)\z/';
 
-    /** WordPress and Bedrock take a site without a setting for production, so one of these words has to be there. */
-    private const LOCAL_ENVIRONMENTS = ['local', 'development', 'dev', 'test', 'testing'];
+    /** WordPress and Bedrock take a site without a setting for production, so one of these words has to be there. "test" can be a public server. */
+    private const LOCAL_ENVIRONMENTS = ['local', 'development', 'dev'];
 
     /** A table that is there while an import is not finished and not checked. */
     private const MARKER = 'wpce_import_not_finished';
