@@ -11,6 +11,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Throwable;
 use Wpce_Error;
+use Wpce_Matcher;
 
 use function count;
 use function escapeshellarg;
@@ -127,6 +128,14 @@ final class RulesTest extends TestCase
         foreach (['rooms.*.n if rooms.*.h!=1', 'phone if flags.#.hidden!=1', 'a if', 'a if b', 'a if b=', 'a b', '', 'a if b in', 'a if b=c if d=e'] as $part) {
             yield "part \"$part\"" => [['postmeta_parts' => ['page/record' => [$part]]], 'cannot read the part'];
         }
+    }
+
+    public function testTheLogOfSafeStagingIsKnownAndLeftOut(): void
+    {
+        $rules = Rules::builtIn()->all();
+        self::assertSame('structure', $rules['tables']['safe_staging_log']);
+        $options = new Wpce_Matcher(Rules::builtIn()->list('options'), 'wp_');
+        self::assertSame(['skip', 'skip'], [$options->decide('safe_staging_openings'), $options->decide('safe_staging_cleaned')]);
     }
 
     public function testANameOfDigitsKeepsItsName(): void

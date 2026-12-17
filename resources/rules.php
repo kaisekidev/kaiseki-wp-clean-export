@@ -33,7 +33,7 @@ $structure = [
     'wpmailsmtp_debug_events wpmailsmtp_tasks_meta wpmailsmtp_emails_log wpml_mails email_log',
     // Security and activity
     'activity_log aryo_activity_log wsal_metadata wsal_occurrences patchstack_event_log patchstack_firewall_log patchstack_logic gglcptch_allowlist',
-    'redirection_404 redirection_logs login_redirects simple_history simple_history_contexts',
+    'redirection_404 redirection_logs login_redirects simple_history simple_history_contexts safe_staging_log',
     // People: logins, votes, avatars, statistics
     'social_users avatar_privacy avatar_privacy_hashes totalpoll_entries totalpoll_log totalpoll_votes presto_player_visits',
     'presto_player_email_collection presto_player_webhooks h5p_results h5p_events h5p_contents_user_data h5p_tmpfiles h5p_counters',
@@ -240,7 +240,7 @@ return [
         . '!*_api_key* !*_jwt* !*_edd_key !*credentials* !*_log !*_logs !*_query_log* !*_history !*_queue !*_snapshot !*-cache !*_cache_* !*_cached_* !*-cached-* !*_last_* !*_tracker_* !ep_pending_* !ep_unindexable_* !relevanssi_user_* !relevanssi_index !relevanssi_indexed !publishpress_slack* !publishpress_user* !pp_role* !*_remote_* !capsman_backup* !cme_backup* !*_session_* !wpmembers_email* '
         . '!woocommerce_meta_box_errors !woocommerce_queue_* !woocommerce_admin_* !woocommerce_*_from_* !woocommerce_*email* !woocommerce_*_settings !woocommerce_bacs_* !BorlabsCookie*News* !rg_gforms_key !rg_gforms_captcha_* '
         . '!rg_gforms_message !gform_sticky_admin_messages !cpac_options_*users* !ac_sorting_* !theme_mods_*_backup* !moderation_keys !disallowed_keys !ping_sites !auto_core_update_notified !auto_plugin_* !wp_notes_* '
-        . '!finished_* !https_detection_errors !can_compress_scripts !blocklist_keys !hustle_hub_* !tec_freemius* !mla_custom_field_mapping !sm_status !action_scheduler_* !schema-* !udp_* !wpmudev_* !edd_* !wsblc_*'),
+        . '!finished_* !https_detection_errors !can_compress_scripts !blocklist_keys !hustle_hub_* !tec_freemius* !mla_custom_field_mapping !sm_status !action_scheduler_* !schema-* !udp_* !wpmudev_* !edd_* !wsblc_* !safe_staging_openings !safe_staging_cleaned'),
 
     // These plugins are removed from the list of active plugins: they send mail or copy data to a remote system with production settings.
     'disable_plugins' => explode(' ', 'wp-mail-smtp/* wp-mail-smtp-pro/* post-smtp/* easy-wp-smtp/* fluent-smtp/* smtp-mailer/* wpmandrill/* mailgun/* sendgrid-email-delivery-simplified/* '

@@ -153,7 +153,8 @@ final class ExporterTest extends TestCase
         $forms = ['anna@example.com', 'anna%40example.com', 'anna%2540example.com', 'anna&#64;example.com', 'anna&#0064example.com', 'anna&#x40;example.com', 'anna&amp;#64;example.com',
             'anna&commat;example.com', '&#97;nna.muster&#64;ex&#97;mple.com', '&#97;&#110;&#110;&#97;.muster@example.com', 'mailto:anna%40m%C3%BCller.at', 'mailto:anna%40m%FCller.at',
             "anna@mu\u{308}ller.at", "jo\u{308}rg.muster@example.com", 'anna@m&uuml;ller.at', 'anna@m\u00fcller.at', 'anna@mail.js.org', 'anna@studio.css.example',
-            'anna@example.com.png', 'anna@2x.png.example.com', '<!-- wp:x {"m":"anna\u0040example.com"} -->', '<!-- wp:x {"m":"\u003canna@example.com\u003e"} -->', 'Hi\nanna@example.com',
+            'anna@example.com.png', 'anna@2x.png.example.com', 'anna@3.example.com', 'anna@1.2.example.com', 'anna@3.6.0.min.js.example.com', 'anna@3.6.0.min.js&#46;example.com',
+            'x@3.6.0.min.js@anna.example', 'anna@3.6.0.zip', 'anna@5.3.0-alpha1.example.com', '<!-- wp:x {"m":"anna\u0040example.com"} -->', '<!-- wp:x {"m":"\u003canna@example.com\u003e"} -->', 'Hi\nanna@example.com',
             '"anna muster"@example.com', 'anna＠example.com', 'anna@example．com', "anna@exam\u{200b}ple.com", "anna@exam\u{ad}ple.com", 'anna@exam&shy;ple.com',
             'anna@my_host.example.com', 'anna@[192.0.2.1]', 'anna@192.0.2.1', 'anna.@example.com', 'd:anna@example.com;', 'a:1:{i:0;d:anna@example.com;}', 'annaredacted@example.invalid'];
         foreach ($forms as $form) {
@@ -174,6 +175,7 @@ final class ExporterTest extends TestCase
     public static function textsWithoutAnAddress(): iterable
     {
         $texts = ['größe@2x.jpg', 'logo@2x-150x150.png', 'logo@1.5x.webp', '}@media screen and (max-width:1.5em){a.b{}}', 'https://cdn.example/npm/swiper@8.4.5/swiper.min.js',
+            'https://cdn.example/jquery@3.6.0.min.js?x=1', 'https://cdn.example/bootstrap@5.3.0-alpha1.css', 'https://cdn.example/x%403.6.0.bundle.min.js', 'vue@3.js, a@1.2.mjs.map',
             'https://video.example/@museum.guide', "import '@scope/package.js'", '{"dependency":"@scope.name/x","b":"@foo.bar"}', 'family=Inter:wght@400;700&amp;x=1', '100%40 px &amp; more',
             'Hallo\nredacted@example.invalid', '50% & mehr'];
         foreach ($texts as $text) {
@@ -268,6 +270,18 @@ final class ExporterTest extends TestCase
         foreach (['author', 'passage', 'compass', 'bypass_cache', 'key', 'keyword', 'display', 'monkey', 'salty'] as $name) {
             self::assertFalse(Wpce_Scrubber::is_secret_name($name), $name);
         }
+    }
+
+    public function testKnowsTheSettingsInWhichAValueWasEmptied(): void
+    {
+        $scrub = new Wpce_Scrubber();
+        $scrub->value(serialize(['a' => ['api_key' => 'x', 'token' => 5], 'b' => 'anna&#64;ex&#97;mple.com', 'secret' => 'on']), 'shop_1');
+        $scrub->value('Anna', 'options_secretary_text');
+        $scrub->value('x', 'pass', 'notes: pass');
+        $scrub->value('anna@example.com', 'replaced');
+        $scrub->value('', 'password');
+        $scrub->value('x', 'token_anna@example.com');
+        self::assertSame(['shop_#' => 3, 'options_secretary_text' => 1, 'notes: pass' => 1, '<email>' => 1], $scrub->emptied);
     }
 
     public function testEmptiesASecretThatIsANumber(): void
@@ -511,6 +525,53 @@ final class ExporterTest extends TestCase
         self::assertSame(['3', '4'], $ids('<!-- wp:gallery {"ids":[3,4],"columns":2} -->'));
         self::assertSame(['5'], $ids('<!-- wp:acf/hero {"name":"acf/hero","data":{"image":"5","_image":"field_1"}} /-->'));
         self::assertSame(['6', '7'], $ids('[gallery columns="2" ids="6, 7"]'));
+    }
+
+    public function testInAnAcfBlockOnlyAFieldForAFileCounts(): void
+    {
+        $block = static fn(string $data): array => Wpce_Exporter::files_in_content('<!-- wp:acf/hero {"name":"acf/hero","data":{' . $data . '}} /-->');
+        self::assertSame(['5'], $block('"bild":5,"_bild":"field_1"'));
+        self::assertSame(['5', '6'], $block('"gallery":["5","6"],"_gallery":"field_1"'));
+        self::assertSame([], $block('"bild":5'), 'no reference of ACF');
+        self::assertSame([], $block('"logos":3,"_logos":"field_1","logos_0_title":"x"'), 'a count of rows');
+        self::assertSame([], $block('"logo_padding":3,"_logo_padding":"field_1","show_logo":1,"_show_logo":"field_2","posts":[7],"_posts":"field_3"'));
+    }
+
+    public function testInASettingOnlyAFieldForAFileCounts(): void
+    {
+        foreach (['site_icon', 'options_logo', 'options_footer_logo_dark', 'options_titelbild', 'options_team_0_photo', 'category_image_id', 'thumbnail_id', 'options_downloads'] as $name) {
+            self::assertSame(['5'], Wpce_Exporter::files_in_setting('5', $name), $name);
+            self::assertSame(['5', '6'], Wpce_Exporter::files_in_setting(serialize(['5', 6]), $name), $name);
+        }
+        foreach (['options_logo_padding', 'options_image_quality', 'options_show_logo', 'options_profile', 'options_main_topic', 'options_gallery_columns', 'options_page', 'order'] as $name) {
+            self::assertSame([], Wpce_Exporter::files_in_setting('5', $name), $name);
+        }
+        $mods = ['custom_logo' => 5, 'logo_width' => 6, 'nav_menu_locations' => ['main' => 7], 'custom_css_post_id' => 8, 'header_image_data' => ['attachment_id' => 9, 'width' => 10], 11];
+        self::assertSame(['5', '9'], Wpce_Exporter::files_in_setting(serialize($mods)));
+    }
+
+    public function testOnlyWidgetsForMediaThatHaveAPlaceShowAFile(): void
+    {
+        $sidebars = serialize(['wp_inactive_widgets' => ['media_image-3'], 'orphaned_widgets_1' => ['media_image-4'], 'footer' => ['media_image-2', 'media_gallery-2', 'posts-2']]);
+        $widgets = serialize([2 => ['attachment_id' => 5, 'width' => 6, 'ids' => [7, 8]], 3 => ['attachment_id' => 9], 4 => ['attachment_id' => 10], '_multiwidget' => 1]);
+        self::assertSame(['5', '7', '8'], Wpce_Exporter::files_in_widgets($widgets, 'media_image', $sidebars));
+        self::assertSame([], Wpce_Exporter::files_in_widgets($widgets, 'posts', $sidebars));
+        self::assertSame([], Wpce_Exporter::files_in_widgets($widgets, 'media_image', ''));
+    }
+
+    public function testALinkToAFileCountsOnlyOnThisSite(): void
+    {
+        $files = static fn(string $text): array => Wpce_Exporter::uploads_in($text, ['shop.example']);
+        foreach (['https://shop.example/wp-content/uploads/2024/05/plan.pdf', '//www.shop.example/app/uploads/2024/05/plan.pdf', 'https:\\/\\/shop.example\\/uploads\\/2024\\/05\\/plan.pdf',
+            '<a href="/wp-content/uploads/2024/05/plan.pdf">', 'url(/wp-content/uploads/2024/05/plan.pdf)', 'https://shop.example:8443/wp-content/uploads/2024/05/pl%61n.pdf?x=1.2',
+            'See https://shop.example/wp-content/uploads/2024/05/plan.pdf.', 'https://viewer.example/?url=https://shop.example/wp-content/uploads/2024/05/plan.pdf'] as $text) {
+            self::assertSame(['2024/05/plan.pdf'], $files($text), $text);
+        }
+        foreach (['https://other.example/wp-content/uploads/2024/05/plan.pdf', 'https://other.example/~a/wp-content/uploads/2024/05/plan.pdf', 'https://shop.example.com/uploads/plan.pdf',
+            'https://notshop.example/uploads/plan.pdf', 'https://shop.example/myuploads/plan.pdf', 'https://shop.example/wp-content/uploads/'] as $text) {
+            self::assertSame([], $files($text), $text);
+        }
+        self::assertSame(['a-300x200.jpg', 'a.jpg'], $files('srcset="/uploads/a-300x200.jpg 300w, /uploads/a.jpg 900w"'));
     }
 
     // --- helpers --------------------------------------------------------------------------------------
