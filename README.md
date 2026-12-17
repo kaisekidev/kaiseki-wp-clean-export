@@ -14,7 +14,7 @@ You need PHP 8.2 or newer with `mysqli` on your machine, PHP 8.1 or newer and WP
 
 ## Use
 
-Run the command in the folder of the project. **`pull` and `import` empty the local database.**
+Run the command in the folder of the project. **`pull` and `import` empty the local database: every table in it goes, also one that does not belong to WordPress.**
 
 ```bash
 WP_ENV=local DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
@@ -24,7 +24,7 @@ WP_ENV=local DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
 | Command | What it does |
 |---|---|
 | `pull` | export, check the dump, empty the local database, import, search it for addresses |
-| `export --out=FILE` | only write the clean dump |
+| `export --out=FILE` | only write the clean dump, to a new or a normal file, not to a link or a device |
 | `import FILE` | empty the local database and import a clean dump; a dump of another tool is refused |
 | `check` | search a local database for addresses (set `DB_PREFIX` when it is not `wp_`) |
 
@@ -34,7 +34,7 @@ WP_ENV=local DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
 | `--path=DIR` | the folder on the server where `wp` works |
 | `--port=N` | the SSH port |
 | `--wp="php8.3 /usr/local/bin/wp"` | the WP-CLI command on the server, when it is not `wp` |
-| `--command="…"` | instead of the four options above: any command that runs `wp eval-file - --skip-wordpress` for the site |
+| `--command="…"` | instead of the four options above: any command that runs `wp eval-file - --skip-wordpress` for the site. Put `exec` in front when you can: then Ctrl-C ends the command itself and not only the shell around it |
 | `--site=FILE` | the rules of the site; without it, the tool reads `config/clean-export.php` in the current folder |
 | `--db-host`, `--db-name`, `--db-user` | the local database, when it is not in `DB_HOST`, `DB_NAME` and `DB_USER`; the password comes only from `DB_PASSWORD` |
 | `--allow-remote-db` | allows a database host that does not look local |
@@ -45,7 +45,7 @@ The command stops at the first problem. A dump that is cut off, damaged or not m
 
 Commands that use the local database run only in the right place:
 
-- `WP_ENV` or `WP_ENVIRONMENT_TYPE` must be set, and each of them that is set must be `local`, `development`, `dev`, `test` or `testing`. WordPress takes a site without this setting for production, and so does this tool.
+- `WP_ENV` or `WP_ENVIRONMENT_TYPE` must be set, and each of them that is set must be `local`, `development` or `dev`. WordPress takes a site without this setting for production, and so does this tool. `test` is refused, because a public test server can have this name: set `WP_ENV=local` for the one command when your machine uses it.
 - The database must be on this machine: `localhost`, `127.0.0.1`, `::1`, a socket, or the database container of DDEV.
 - It must not be the database that the dump was made of.
 - `pull` and `import` empty only a database that holds a WordPress site, a stopped import or nothing.
@@ -67,10 +67,10 @@ vendor/bin/wp-clean-export pull --ssh="$SSH_LOGIN" --port="$SSH_PORT" --path="$P
 ## What you get
 
 - **Users.** Every account keeps its ID and roles and gets an invented name, login and address and a password that cannot work. Only an account that the site file names in `keep_accounts` stays as it is and can log in. Sessions, application passwords and reset keys go for everybody.
-- **Content.** Published posts stay unchanged. Drafts, private posts, posts with a password, revisions and form entries are left out, with their meta. A file that was uploaded to such a post, or to a post that is deleted, is left out too, except when an exported post shows it.
+- **Content.** Published posts stay unchanged. Drafts, private posts, posts with a password, revisions and form entries are left out, with their meta. A file that was uploaded to such a post, or to a post that is deleted, is left out too, except when the site shows it. These places count: an exported post (its image, a field for files, the content), a term that stays, the active theme, a widget that has a place, the site icon and logo, and the option pages of ACF. There must be a real reference: the ID in a field for a file, or the address of the file on this site. The report lists the IDs of the files that are left out.
 - **Pictures.** The photo fields that WordPress reads out of a picture (credit, copyright, caption, title, keywords …) stay, but addresses in them become `redacted@example.invalid`.
 - **Comments.** The comments of exported posts keep their place and status. Text, name, address and web page are replaced, except for comments by an account that stays. When such a comment holds the address of somebody else, its text is replaced too. IP address and browser are emptied for all.
-- **Settings.** Addresses become `redacted@example.invalid`, also in the keys of a list. An address in a form that cannot be replaced, for example with some letters as HTML entities, empties the text that holds it. Passwords, keys and tokens are emptied. They are found by the words in their name, and too much is better than too little: `design_token` is emptied too. Serialized values and JSON stay valid.
+- **Settings.** Addresses become `redacted@example.invalid`, also in the keys of a list. An address in a form that cannot be replaced, for example with some letters as HTML entities, empties the text that holds it. Passwords, keys and tokens are emptied. They are found by the words in their name, and too much is better than too little: `design_token` is emptied too. The report names each setting in which a value was emptied. A file name with a version, such as `jquery@3.6.0.min.js`, stays, but other names with an `@`, such as `sprite@mobile.svg`, look like an address and are replaced. Serialized values and JSON stay valid.
 - **Table definitions.** Comments in them are removed, and so are default texts that hold an address or belong to a column that is exported empty.
 - **Logs, carts, orders, statistics, queues, search logs, indexes.** The tables are there and empty.
 - **Mail.** Plugins that send mail through a service or copy data to one are switched off, and their settings are left out.
@@ -199,6 +199,7 @@ Review the list once per site, and again when the site gets a new plugin:
 3. For each name find out what it holds: read the code of the theme or plugin that writes it, not the name alone. Then decide with the rule below.
 4. Write a name that the site needs into the site file. Write a name that must not be exported with `!`, or with `skip` or `'structure'`. Then the report gets shorter, and a new name is easy to see.
 5. When you do not know what a name holds, leave it. It stays in the report and out of the copy.
+6. When a picture or a download is missing on a page, look for its ID in the list of files that are left out. When a setting does not work, look for its name in the list of emptied values.
 
 **The rule for what may stay: data that the site shows to every visitor may stay. Data that is not shown publicly must go. In doubt it goes.**
 
@@ -219,7 +220,7 @@ A hit is only a hint, with many false ones: check the place by hand. It never st
 - **Published content is not changed.** A name, an address or a phone number that is public on the site is also in the copy. "Public" is the state of the database that you export: what was taken off the site later is still in an older copy.
 - **Names and phone numbers in free text of settings** can stay, for example in the text of an automatic mail or in the title of a form. Rules remove email addresses and keys there, but do not recognise a name or a phone number. The same is true for the photo fields of a picture.
 - **A wrong rule.** When a site file keeps a key that holds personal data without an address, the check does not see it. The check finds email addresses, accounts that are not invented, and login secrets.
-- **An address that is written for people only**, such as `anna (at) example.com`, or with HTML tags in it. Addresses with HTML, URL or JavaScript encoding are found.
+- **An address in a form that the search does not know.** Addresses with HTML, URL or JavaScript encoding are found. These are not: `anna (at) example.com`, an address with HTML tags in it, base64, a CSS escape (`anna\40 example.com`), quoted-printable (`anna=40example.com`), and more than five rounds of URL encoding. Some plugins store settings as base64: look at such an option before you add it to the site file.
 - **Files.** The tool copies the database only. Uploads can hold personal data too.
 - **Access to the server.** Who can log in to the server can still read everything there.
 - **Mail settings outside the database.** Mail settings in `.env` or `wp-config.php` are not changed. Use local ones.
