@@ -513,14 +513,15 @@ final class PullTest extends TestCase
     /**
      * This notices a wrong charset of the connection only on a server that was started with another one (see README).
      */
-    public function testTheCheckReadsTextsWithUmlauts(): void
+    public function testTheCheckReadsTextsOutsideAscii(): void
     {
-        self::target()->run("INSERT INTO `5site_options` (option_name, option_value) VALUES ('x', 'Grüße an anna&#64;example.com'), ('y', 'anna@müller.at')");
+        self::target()->run("INSERT INTO `5site_options` (option_name, option_value) VALUES ('x', 'Grüße an anna&#64;example.com'), ('y', 'anna@müller.at'), ('z', 'anna＠example.com')");
         [$exit, $out] = self::cli(['check']);
         self::target()->empty();
         self::assertSame(1, $exit);
         self::assertStringContainsString('options.option_value [x] (1)', $out);
         self::assertStringContainsString('options.option_value [y] (1)', $out);
+        self::assertStringContainsString('options.option_value [z] (1)', $out);
     }
 
     // --- a stop during the import ------------------------------------------------------------------------
