@@ -1,11 +1,16 @@
 #!/bin/sh
 # A fake ssh for the tests: ignores the connection options and runs the remote command here.
-# WPCE_FAKE_SSH=cut stops the dump half way, =fail ends with an error, =noise prints a banner first.
+# WPCE_FAKE_SSH=cut stops the dump half way, =fail also ends with an error, =exit ends with an error after a whole dump,
+# =replay sends the older dump WPCE_FAKE_DUMP, =noise prints a banner first,
+# =hang never answers.
 for last; do :; done
 [ -n "$WPCE_FAKE_LOG" ] && printf '%s\n' "$*" >> "$WPCE_FAKE_LOG"
 case "$WPCE_FAKE_SSH" in
   cut) sh -c "$last" | head -c 3000; exit 0 ;;
   fail) sh -c "$last" | head -c 3000; exit 1 ;;
+  exit) sh -c "$last"; exit 3 ;;
+  replay) cat "$WPCE_FAKE_DUMP"; exit 0 ;;
+  hang) exec sleep 60 ;;
   noise) echo "Welcome to the server"; exec sh -c "$last" ;;
   *) exec sh -c "$last" ;;
 esac

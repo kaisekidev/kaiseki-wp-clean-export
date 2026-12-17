@@ -5,15 +5,19 @@ declare(strict_types=1);
 namespace Kaiseki\Test\WordPress\CleanExport\Integration;
 
 use Kaiseki\WordPress\CleanExport\Database;
+use Kaiseki\WordPress\CleanExport\Rules;
+use mysqli_sql_exception;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wpce_Connection;
+use Wpce_Exporter;
 
 use function addslashes;
 use function array_diff_key;
 use function array_map;
 use function array_pop;
 use function array_slice;
+use function clearstatcache;
 use function count;
 use function escapeshellarg;
 use function exec;
@@ -22,6 +26,7 @@ use function file;
 use function file_get_contents;
 use function file_put_contents;
 use function fileperms;
+use function filesize;
 use function getenv;
 use function getmypid;
 use function glob;
@@ -33,6 +38,7 @@ use function preg_grep;
 use function preg_replace;
 use function proc_close;
 use function proc_open;
+use function proc_terminate;
 use function realpath;
 use function rewind;
 use function rtrim;
@@ -43,7 +49,9 @@ use function str_replace;
 use function stream_get_contents;
 use function substr;
 use function sys_get_temp_dir;
+use function time;
 use function tmpfile;
+use function usleep;
 use function var_export;
 
 use const PHP_BINARY;
@@ -96,7 +104,9 @@ final class PullTest extends TestCase
         file_put_contents(self::$work . '/site/wp-includes/version.php', "<?php\n\$wp_version = '6.8';\n");
         self::writeRules('project/config/clean-export.php', SampleSite::RULES);
 
-        self::target()->run('CREATE TABLE old_rows (a INT)');
+        foreach (['options', 'posts', 'users', 'rows'] as $name) {
+            self::target()->run("CREATE TABLE old_$name (a INT)");
+        }
         self::target()->run('CREATE VIEW old_view AS SELECT * FROM old_rows');
         [$exit, self::$out, self::$err] = self::cli(['pull', ...self::server()]);
         self::assertSame(0, $exit, self::$out . self::$err);
@@ -133,7 +143,7 @@ final class PullTest extends TestCase
 
     public function testPortHostAndPathReachSsh(): void
     {
-        self::assertStringContainsString("-C -p 2222 me@server.example cd '" . self::$work . "/site' && ", (string)file_get_contents(self::$work . '/ssh.log'));
+        self::assertStringContainsString("-C -p 2222 -- me@server.example cd '" . self::$work . "/site' && ", (string)file_get_contents(self::$work . '/ssh.log'));
     }
 
     public function testTheSameSourceGivesTheSameDataInAFileForThisUserOnly(): void
@@ -166,6 +176,14 @@ final class PullTest extends TestCase
     {
         self::assertSame([['']], self::rows('SELECT DISTINCT crm_note FROM `5site_users`'));
         self::assertStringContainsString('users.crm_note', self::$err);
+    }
+
+    public function testTheTableDefinitionsCarryNoTextOfTheSite(): void
+    {
+        $dump = (string)file_get_contents(self::$work . '/good.sql');
+        self::assertStringNotContainsString('made by', $dump);
+        self::assertStringNotContainsString('Anna knows', $dump);
+        self::assertStringContainsString("`crm_note` varchar(200) NOT NULL DEFAULT ''", $dump);
     }
 
     public function testATableOfSubmissionsIsThereWithoutRowsAndWithoutTheOldCounter(): void
@@ -239,7 +257,8 @@ final class PullTest extends TestCase
 
     public function testOnlyPublishedPostsOfKnownTypesAreExported(): void
     {
-        self::assertSame([['10'], ['20'], ['22'], ['23'], ['25'], ['26'], ['30']], self::rows('SELECT ID FROM `5site_posts` ORDER BY ID'));
+        self::assertSame([['10'], ['20'], ['22'], ['23'], ['25'], ['26'], ['30'], ['34']], self::rows('SELECT ID FROM `5site_posts` ORDER BY ID'));
+        self::assertMatchesRegularExpression('/UNKNOWN post statuses.*\n.* archive \(1\)/', self::$err);
     }
 
     public function testPublishedContentIsByteForByteTheSame(): void
@@ -280,7 +299,7 @@ final class PullTest extends TestCase
             [['20', serialize(SampleSite::picture('Foto: ' . self::FAKE . ' – Jörg 📷'))], ['23', '']],
             self::rows("SELECT post_id, meta_value FROM `5site_postmeta` WHERE meta_key='_wp_attachment_metadata' ORDER BY post_id"),
         );
-        self::assertStringContainsString('1 values could not be read and are now empty', self::$err);
+        self::assertStringContainsString('2 values could not be read or cleaned and are now empty', self::$err);
     }
 
     // --- comments, terms, options, forms -----------------------------------------------------------
@@ -292,7 +311,11 @@ final class PullTest extends TestCase
     {
         $sql = 'SELECT comment_ID, comment_author, comment_author_email, comment_author_IP, comment_agent, comment_content FROM `5site_comments` ORDER BY comment_ID';
         $fake = static fn(string $id): array => [$id, "Commenter $id", "comment$id@example.invalid", '', '', 'Comment text removed by wp-clean-export.'];
-        self::assertSame([$fake('1'), $fake('2'), ['3', 'Anna Muster', 'admin@agency.example', '', '', 'Call me: 0664 1234567'], $fake('6')], self::rows($sql));
+        $kept = static fn(string $id, string $text): array => [$id, 'Anna Muster', 'admin@agency.example', '', '', $text];
+        self::assertSame(
+            [$fake('1'), $fake('2'), $kept('3', 'Call me: 0664 1234567'), $fake('6'), $kept('7', 'Comment text removed by wp-clean-export.'), $fake('8')],
+            self::rows($sql),
+        );
         self::assertSame([['1', 'rating']], self::rows('SELECT comment_id, meta_key FROM `5site_commentmeta`'));
     }
 
@@ -312,15 +335,22 @@ final class PullTest extends TestCase
                 ['active_plugins', serialize(['akismet/akismet.php', 'gravityforms/gravityforms.php'])],
                 ['admin_email', self::FAKE],
                 ['blogname', "Anna's Shop"],
+                ['category_children', serialize([1 => [2, 3]])],
+                ['db_version', '58975'],
                 ['home', 'https://shop.example'],
-                ['new_plugin_switch', '1'],
+                ['new_plugin_version', '1.2.3'],
                 ['options_footer_token', ''],
                 ['siteurl', 'https://shop.example'],
+                ['widget_block', serialize([2 => ['content' => '', 'n' => 1]])],
+                ['widget_custom', serialize([self::FAKE => ['x' => 1]])],
+                ['widget_json', '{"' . self::FAKE . '":{"x":1}}'],
                 ['widget_text', serialize([2 => ['text' => 'Mail ' . self::FAKE, 'title' => 'ä']])],
             ],
             self::rows('SELECT option_name, option_value FROM `5site_options` ORDER BY option_name'),
         );
         self::assertStringContainsString('new_plugin_owner (1)', self::$err);
+        self::assertStringContainsString('summer_camp_children (1)', self::$err);
+        self::assertMatchesRegularExpression('/options with only a switch, a number or a version, left out \(rows\):\n.* new_plugin_switch \(1\)/', self::$err);
     }
 
     public function testFormSettingsAreClean(): void
@@ -370,9 +400,9 @@ final class PullTest extends TestCase
     public function testACutFailedOrNoisyTransferDoesNotTouchTheDatabase(string $mode): void
     {
         $before = self::tables();
-        [$exit, , $err] = self::cli(['pull', ...self::server()], ['WPCE_FAKE_SSH' => $mode]);
+        [$exit, , $err] = self::cli(['pull', ...self::server()], ['WPCE_FAKE_SSH' => $mode, 'WPCE_FAKE_DUMP' => self::$work . '/good.sql']);
         self::assertSame(1, $exit);
-        self::assertStringContainsString('STOPPED', $err);
+        self::assertStringContainsString(['exit' => 'the export failed (exit code 3)', 'replay' => 'this dump belongs to another run'][$mode] ?? 'STOPPED', $err);
         self::assertSame($before, self::tables());
         self::assertSame([], glob(self::$work . '/wpce*'), 'temporary files');
     }
@@ -383,6 +413,8 @@ final class PullTest extends TestCase
     public static function badTransfers(): iterable
     {
         yield ['cut'];
+        yield ['exit'];
+        yield ['replay'];
         yield ['fail'];
         yield ['noise'];
     }
@@ -431,14 +463,239 @@ final class PullTest extends TestCase
         self::assertSame($asked, file_get_contents(self::$work . '/ssh.log'));
     }
 
-    public function testNeverRunsOnProductionOrStagingAndNeverOnARemoteDatabaseByAccident(): void
+    public function testAFailedExportKeepsTheDumpThatWasThereBefore(): void
     {
-        foreach (['production', 'staging'] as $name) {
+        $file = self::$work . '/kept.sql';
+        file_put_contents($file, 'older');
+        self::assertSame(1, self::cli(['export', ...self::server(), "--out=$file"], ['WPCE_FAKE_SSH' => 'cut'])[0]);
+        self::assertSame('older', file_get_contents($file));
+        self::assertSame([], glob("$file.*"));
+        self::assertSame(0, self::cli(['export', ...self::server(), "--out=$file", '--report=' . self::$work . '/report.txt'])[0]);
+        self::assertStringContainsString('wp-clean-export end', (string)file_get_contents($file));
+        self::assertSame('0600', substr(sprintf('%o', fileperms(self::$work . '/report.txt')), -4));
+    }
+
+    public function testAWrongNumberOfTablesAfterTheImportEmptiesTheDatabase(): void
+    {
+        [$exit, , $err] = self::cli(['import', self::changedDump("CREATE TABLE `5site_one_more` (`a` int);\n")]);
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('tables after the import, found', $err);
+        self::assertSame([], self::tables());
+    }
+
+    /**
+     * @param string $statement
+     * @param string $place
+     */
+    #[DataProvider('leaks')]
+    public function testTheLeakCheckFinds(string $statement, string $place): void
+    {
+        [$exit, $out] = self::cli(['import', self::changedDump("$statement;\n")]);
+        self::assertSame(1, $exit);
+        self::assertStringContainsString("LEAK: $place (1)", $out);
+        self::assertSame([], self::tables());
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function leaks(): iterable
+    {
+        $meta = 'INSERT INTO `5site_usermeta` (`user_id`,`meta_key`,`meta_value`) VALUES ';
+        yield 'a session' => [$meta . "(1,'session_tokens','x')", 'usermeta: login secrets'];
+        yield 'an application password' => [$meta . "(1,'_application_passwords','x')", 'usermeta: login secrets'];
+        yield 'a reset key' => ["INSERT INTO `5site_users` (`ID`,`user_login`,`user_pass`,`user_email`,`user_activation_key`) VALUES (9,'user9','!','user9@example.invalid','k')", 'users.user_activation_key'];
+        foreach (['anna%40example.com', 'anna&#64;example.com', 'anna&#x40;example.com', 'Grüße an anna@müller.at', 'anna\\\\u0040example.com'] as $address) {
+            yield $address => ["INSERT INTO `5site_options` (`option_name`,`option_value`) VALUES ('x','$address')", 'options.option_value [x]'];
+        }
+    }
+
+    /**
+     * This notices a wrong charset of the connection only on a server that was started with another one (see README).
+     */
+    public function testTheCheckReadsTextsWithUmlauts(): void
+    {
+        self::target()->run("INSERT INTO `5site_options` (option_name, option_value) VALUES ('x', 'Grüße an anna&#64;example.com'), ('y', 'anna@müller.at')");
+        [$exit, $out] = self::cli(['check']);
+        self::target()->empty();
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('options.option_value [x] (1)', $out);
+        self::assertStringContainsString('options.option_value [y] (1)', $out);
+    }
+
+    // --- a stop during the import ------------------------------------------------------------------------
+
+    #[DataProvider('signals')]
+    public function testAStopDuringTheImportLeavesAnEmptyDatabase(int $signal): void
+    {
+        [$exit, , $err] = self::stopDuringTheImport($signal);
+        self::assertSame(130, $exit, $err);
+        self::assertStringContainsString('interrupted. The database is empty now.', $err);
+        self::assertSame([], self::tables());
+    }
+
+    /**
+     * @return iterable<string, array{int}>
+     */
+    public static function signals(): iterable
+    {
+        yield 'Ctrl-C' => [2];
+        yield 'closed terminal' => [1];
+        yield 'stop' => [15];
+    }
+
+    public function testAStopDuringTheExportDoesNotTouchTheDatabaseAndDoesNotWait(): void
+    {
+        $before = self::tables();
+        $asked = filesize(self::$work . '/ssh.log');
+        $start = time();
+        [$exit, , $err] = self::cli(['pull', ...self::server()], ['WPCE_FAKE_SSH' => 'hang'], 'project', true, static function ($process) use ($asked): void {
+            for ($i = 0; $i < 100 && filesize(self::$work . '/ssh.log') === $asked; $i++) {
+                usleep(50000);
+                clearstatcache();
+            }
+            self::assertIsResource($process);
+            proc_terminate($process);
+        });
+        self::assertSame(130, $exit, $err);
+        self::assertLessThan(30, time() - $start);
+        self::assertSame($before, self::tables());
+        self::assertSame([], glob(self::$work . '/wpce*'), 'temporary files');
+    }
+
+    public function testALostConnectionDuringTheImportLeavesAnEmptyDatabase(): void
+    {
+        [$exit, , $err] = self::stopDuringTheImport(null);
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('The database is empty now.', $err);
+        self::assertSame([], self::tables());
+    }
+
+    public function testAfterAHardKillTheCheckRefusesTheDatabaseAndTheNextImportWorks(): void
+    {
+        self::stopDuringTheImport(9);
+        self::assertContains('wpce_import_not_finished', self::tables());
+        [$exit, $out, $err] = self::cli(['check']);
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('was not finished and not checked', $err);
+        self::assertStringNotContainsString('passed', $out);
+        self::assertSame(0, self::cli(['import', self::$work . '/good.sql'])[0]);
+        self::assertNotContains('wpce_import_not_finished', self::tables());
+        self::assertSame(0, self::cli(['check'])[0]);
+    }
+
+    // --- the wrong place ------------------------------------------------------------------------------------
+
+    public function testRunsOnlyWhereTheEnvironmentIsALocalOne(): void
+    {
+        $before = self::tables();
+        foreach (['production', 'staging', 'Production', 'prod', 'live'] as $name) {
             self::assertStringContainsString("WP_ENV is $name", self::cli(['pull', ...self::server()], ['WP_ENV' => $name])[2]);
         }
+        self::assertStringContainsString('WP_ENVIRONMENT_TYPE is production', self::cli(['import', self::$work . '/good.sql'], ['WP_ENVIRONMENT_TYPE' => 'production'])[2]);
+        self::assertStringContainsString('WP_ENV is not set', self::cli(['import', self::$work . '/good.sql'], ['WP_ENV' => ''])[2]);
+        self::assertSame($before, self::tables());
+        self::assertSame(0, self::cli(['check'], ['WP_ENV' => '', 'WP_ENVIRONMENT_TYPE' => 'Development'])[0]);
+    }
+
+    public function testNeverUsesARemoteDatabaseByAccident(): void
+    {
         [$exit, , $err] = self::cli(['pull', ...self::server()], ['DB_HOST' => 'db.example.com'], 'project', false);
         self::assertSame(1, $exit);
         self::assertStringContainsString('db.example.com is not local', $err);
+        self::assertStringContainsString('no target database', self::cli(['pull', ...self::server()], ['DB_NAME' => ''])[2]);
+    }
+
+    public function testNeverOverwritesItsOwnSource(): void
+    {
+        foreach ([['pull', ...self::server()], ['import', self::$work . '/good.sql']] as $command) {
+            [$exit, , $err] = self::cli($command, ['DB_NAME' => 'wpce_test_src']);
+            self::assertSame(1, $exit);
+            self::assertStringContainsString('the local database is the one that the dump was made of', $err);
+            self::assertSame(self::$checksum, self::checksum());
+        }
+    }
+
+    public function testNeverEmptiesADatabaseWithoutWordPress(): void
+    {
+        self::target()->empty();
+        self::target()->run('CREATE TABLE invoices (a INT)');
+        $asked = file_get_contents(self::$work . '/ssh.log');
+        foreach ([['pull', ...self::server()], ['import', self::$work . '/good.sql']] as $command) {
+            [$exit, , $err] = self::cli($command);
+            self::assertSame(1, $exit);
+            self::assertStringContainsString('no WordPress site', $err);
+        }
+        self::assertSame(['invoices'], self::tables());
+        self::assertSame($asked, file_get_contents(self::$work . '/ssh.log'));
+        self::target()->empty();
+    }
+
+    // --- the exporter on the server ------------------------------------------------------------------------------
+
+    /**
+     * Another connection changes the site while the exporter reads.
+     */
+    public function testReadsOneReadOnlySnapshot(): void
+    {
+        $db = Wpce_Connection::open(self::env('HOST'), self::env('USER'), self::env('PASSWORD'), 'wpce_test_src');
+        $out = tmpfile();
+        self::assertIsResource($out);
+        $log = static function (string $line): void {
+            if ($line === 'exported 5site_users: 6 rows') {
+                self::$source->run("INSERT INTO `5site_options` (option_name, option_value) VALUES ('options_late', 'x')");
+            }
+        };
+
+        try {
+            (new Wpce_Exporter($db, self::P, Rules::builtIn()->all(), $out, $log, 'ab'))->run();
+            rewind($out);
+            self::assertSame([['1']], self::$source->all("SELECT COUNT(*) FROM `5site_options` WHERE option_name = 'options_late'"));
+            self::assertStringNotContainsString('options_late', (string)stream_get_contents($out));
+            $this->expectException(mysqli_sql_exception::class);
+            $this->expectExceptionCode(1792); // cannot execute statement in a READ ONLY transaction
+            $db->query("DELETE FROM `5site_options` WHERE option_name = 'options_late'");
+        } finally {
+            $db->close();
+            self::$source->run("DELETE FROM `5site_options` WHERE option_name = 'options_late'");
+        }
+    }
+
+    public function testAPhpWarningStopsTheExport(): void
+    {
+        $value = self::$source->all("SELECT option_value FROM `5site_options` WHERE option_name = 'active_plugins'")[0][0];
+        self::$source->run("UPDATE `5site_options` SET option_value = 'a:1:{anna' WHERE option_name = 'active_plugins'");
+
+        try {
+            [$exit, , $err] = self::cli(['export', ...self::server(), '--out=' . self::$work . '/warning.sql']);
+        } finally {
+            self::$source->run('UPDATE `5site_options` SET option_value = ' . self::$source->quote((string)$value) . " WHERE option_name = 'active_plugins'");
+        }
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('PHP warning of level', $err);
+        self::assertStringNotContainsString('anna', $err);
+    }
+
+    public function testRefusesAMultisite(): void
+    {
+        mkdir(self::$work . '/multi/wp-includes', 0700, true);
+        file_put_contents(self::$work . '/multi/wp-includes/version.php', "<?php\n\$wp_version = '6.8';\n");
+        file_put_contents(self::$work . '/multi/wp-config.php', str_replace('<?php', "<?php\ndefine('MULTISITE', true);", (string)file_get_contents(self::$work . '/site/wp-config.php')));
+        [$exit, , $err] = self::cli(['export', '--ssh=me@server.example', '--path=' . self::$work . '/multi', '--out=' . self::$work . '/multi.sql']);
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('this is a multisite', $err);
+    }
+
+    public function testATableWithABacktickInItsNameIsNamedInTheMessage(): void
+    {
+        self::$source->run('CREATE TABLE `odd``name` (a INT)');
+
+        try {
+            $err = self::cli(['export', ...self::server(), '--out=' . self::$work . '/odd.sql'])[2];
+        } finally {
+            self::$source->run('DROP TABLE `odd``name`');
+        }
+        self::assertStringContainsString('the name of the table odd`name holds a backtick', $err);
     }
 
     // --- helpers --------------------------------------------------------------------------------------------
@@ -523,21 +780,50 @@ final class PullTest extends TestCase
     }
 
     /**
+     * Imports a dump that the check would refuse, and sends a signal while the import waits. Without a signal, the database server
+     * ends the connection.
+     *
+     * @param int|null $signal
+     *
+     * @return array{int, string, string}
+     */
+    private static function stopDuringTheImport(int|null $signal): array
+    {
+        $file = self::changedDump("INSERT INTO `5site_options` (`option_name`,`option_value`) VALUES ('x','anna@example.com');\nSET @wait=SLEEP(3);\n");
+
+        return self::cli(['import', $file], [], 'project', true, static function ($process) use ($signal): void {
+            $waiting = "SELECT ID FROM information_schema.PROCESSLIST WHERE DB = 'wpce_test_dst' AND INFO LIKE 'SET @wait=%'";
+            $id = 0;
+            for ($i = 0; $i < 100 && ($id = self::$admin->count($waiting)) === 0; $i++) {
+                usleep(50000);
+            }
+            if ($signal === null) {
+                self::$admin->run("KILL $id");
+
+                return;
+            }
+            self::assertIsResource($process);
+            proc_terminate($process, $signal);
+        });
+    }
+
+    /**
      * Runs the command as a project does: from its folder, with the database in the environment.
      *
      * @param list<string>          $arguments
      * @param array<string, string> $env
      * @param string                $folder
      * @param bool                  $allowRemote
+     * @param callable|null         $meanwhile   gets the running process
      *
      * @return array{int, string, string} exit code, output, messages
      */
-    private static function cli(array $arguments, array $env = [], string $folder = 'project', bool $allowRemote = true): array
+    private static function cli(array $arguments, array $env = [], string $folder = 'project', bool $allowRemote = true, callable|null $meanwhile = null): array
     {
         $env += [
             'PATH' => realpath(self::TOOLS) . ':' . realpath(__DIR__ . '/../../vendor/bin') . ':' . getenv('PATH'),
             'HOME' => self::$work, 'TMPDIR' => self::$work, 'WPCE_FAKE_LOG' => self::$work . '/ssh.log', 'WP_CLI_ALLOW_ROOT' => '1',
-            'DB_HOST' => self::env('HOST'), 'DB_USER' => self::env('USER'), 'DB_PASSWORD' => self::env('PASSWORD'), 'DB_NAME' => 'wpce_test_dst', 'DB_PREFIX' => self::P,
+            'WP_ENV' => 'local', 'DB_HOST' => self::env('HOST'), 'DB_USER' => self::env('USER'), 'DB_PASSWORD' => self::env('PASSWORD'), 'DB_NAME' => 'wpce_test_dst', 'DB_PREFIX' => self::P,
         ];
         $command = [PHP_BINARY, __DIR__ . '/../../bin/wp-clean-export', ...$arguments, ...($allowRemote && $arguments[0] !== 'export' ? ['--allow-remote-db'] : [])];
         $out = tmpfile();
@@ -546,6 +832,9 @@ final class PullTest extends TestCase
         self::assertIsResource($err);
         $process = proc_open($command, [1 => $out, 2 => $err], $pipes, self::$work . "/$folder", $env);
         self::assertIsResource($process);
+        if ($meanwhile !== null) {
+            $meanwhile($process);
+        }
         $exit = proc_close($process);
         rewind($out);
         rewind($err);

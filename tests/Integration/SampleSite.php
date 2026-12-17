@@ -60,7 +60,7 @@ final class SampleSite
         $text = static fn(int $size): string => "VARCHAR($size) NOT NULL DEFAULT ''";
         $tables = [
             'users' => "ID $id, user_login {$text(60)}, user_pass {$text(255)}, user_nicename {$text(50)}, user_email {$text(100)}, user_url {$text(100)},
-                user_registered $date, user_activation_key {$text(255)}, user_status INT NOT NULL DEFAULT 0, display_name {$text(250)}, crm_note TEXT NOT NULL",
+                user_registered $date, user_activation_key {$text(255)}, user_status INT NOT NULL DEFAULT 0, display_name {$text(250)}, crm_note VARCHAR(200) NOT NULL DEFAULT 'ask " . self::ANNA . "' COMMENT 'Anna knows'",
             'posts' => "ID $id, post_author $number, post_date $date, post_content LONGTEXT NOT NULL, post_title TEXT NOT NULL, post_excerpt TEXT NOT NULL,
                 post_status VARCHAR(20) NOT NULL DEFAULT 'publish', post_password {$text(255)}, post_name {$text(200)}, post_content_filtered LONGTEXT NOT NULL,
                 post_parent $number, post_type VARCHAR(20) NOT NULL DEFAULT 'post'",
@@ -80,7 +80,7 @@ final class SampleSite
             $tables[$name] = "$key $id, $owner $number, meta_key VARCHAR(255), meta_value LONGTEXT";
         }
         foreach ($tables as $name => $columns) {
-            $this->db->query("CREATE TABLE `$p$name` ($columns) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            $this->db->query("CREATE TABLE `$p$name` ($columns) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='made by Anna Muster'");
         }
         $this->db->query("CREATE TABLE `{$p}gf_entry` (id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, ip VARCHAR(39)) ENGINE=InnoDB AUTO_INCREMENT=5000");
         $this->db->query('CREATE TABLE someone_elses (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, email TEXT)');
@@ -106,7 +106,8 @@ final class SampleSite
             [1, 'session_tokens', 'a:1:{s:1:"t";i:1;}'], [1, '_application_passwords', 'x'], [1, 'fb_user_access_token', 'x'], [1, 'first_name', 'Alex'],
             [1, 'anything', 'stays'], [1, 'saved_filter', self::ANNA],
             [2, 'session_tokens', 'x'], [2, 'first_name', 'Anna'], [2, 'last_name', 'Muster'], [2, 'nickname', 'annamuster'], [2, 'phone1', '0664 1234567'],
-            [2, self::PREFIX . 'capabilities', 'a:1:{s:10:"subscriber";b:1;}'], [2, 'wp_capabilities', 'x'], [2, 'favourite_' . self::ANNA, '1'],
+            [2, self::PREFIX . 'capabilities', 'a:1:{s:10:"subscriber";b:1;}'], [2, 'wp_capabilities', 'x'], [2, 'favourite_' . self::ANNA, '1'], [2, 'closedpostboxes_' . self::ANNA, ''],
+            [1, 'seen_' . self::ANNA, '1'], [1, 'note', 'call anna&#x40;example.com'],
             [5, 'session_tokens', 'x'], [5, 'contact', 'editor@client.example'], [5, 'colleague', 'other@client.example'],
             [99, 'rich_editing', 'true'],
         ]);
@@ -121,6 +122,10 @@ final class SampleSite
             [20, 'attachment', 'inherit', ['post_parent' => 10]], [21, 'attachment', 'inherit', ['post_parent' => 11]], [22, 'attachment', 'inherit', ['post_parent' => 11]],
             [23, 'attachment', 'inherit'], [24, 'attachment', 'inherit', ['post_parent' => 15]], [25, 'attachment', 'inherit', ['post_parent' => 11]],
             [26, 'attachment', 'inherit', ['post_parent' => 11]], [27, 'attachment', 'inherit', ['post_parent' => 11]],
+            // A deleted parent, a password of one space, a status that nobody knows, and files that only look used
+            [31, 'attachment', 'inherit', ['post_parent' => 999]], [32, 'post', 'publish', ['post_password' => ' ']], [33, 'post', 'archive'],
+            [1, 'attachment', 'inherit', ['post_parent' => 11]], [3, 'attachment', 'inherit', ['post_parent' => 11]],
+            [34, 'page', 'publish', ['post_content' => '<!-- wp:navigation-link {"type":"category","id":3} /-->']],
             [30, 'wpcf7_contact_form', 'publish', ['post_content' => 'To: ' . self::ANNA]],
         ];
         foreach ($posts as $post) {
@@ -158,10 +163,12 @@ final class SampleSite
         $comments = [
             [1, 10, 'comment', self::ANNA, 2], [2, 10, 'comment', 'fake@agency.example', 0], [3, 10, 'comment', 'admin@agency.example', 1],
             [4, 11, 'comment', 'a@b.example', 0], [5, 10, 'order_note', 'a@b.example', 0], [6, 10, '', 'a@b.example', 0],
+            [7, 10, 'comment', 'admin@agency.example', 1, 'Ask ' . self::ANNA . ' or 0664 1234567'], [8, 10, 'comment', 'old@client.example', 1],
         ];
-        foreach ($comments as [$id, $post, $type, $mail, $user]) {
+        foreach ($comments as $comment) {
+            [$id, $post, $type, $mail, $user] = $comment;
             $this->insert('comments', ['comment_ID' => $id, 'comment_post_ID' => $post, 'comment_author' => 'Anna Muster', 'comment_author_email' => $mail,
-                'comment_author_url' => 'https://anna.example', 'comment_author_IP' => '192.0.2.44', 'comment_content' => 'Call me: 0664 1234567',
+                'comment_author_url' => 'https://anna.example', 'comment_author_IP' => '192.0.2.44', 'comment_content' => $comment[5] ?? 'Call me: 0664 1234567',
                 'comment_agent' => 'Firefox', 'comment_type' => $type, 'user_id' => $user]);
         }
         $this->meta('commentmeta', 'comment_id', [[1, 'rating', '5'], [1, 'akismet_as_submitted', self::ANNA], [5, 'rating', '1']]);
@@ -186,6 +193,9 @@ final class SampleSite
             self::PREFIX . 'user_roles' => 'a:0:{}', 'cron' => self::ANNA, 'wp_mail_smtp' => serialize(['smtp' => ['pass' => 'x']]),
             'widget_text' => serialize([2 => ['text' => 'Mail ' . self::ANNA, 'title' => 'ä']]), '_transient_x' => self::ANNA, 'auth_key' => 'x',
             'new_plugin_owner' => 'Anna Muster', 'new_plugin_switch' => '1', 'new_plugin_api_key' => '1', 'options_footer_token' => 'abc',
+            'db_version' => '58975', 'new_plugin_version' => '1.2.3', 'category_children' => serialize([1 => [2, 3]]), 'summer_camp_children' => serialize(['Anna Muster' => '0664 1234567']),
+            'newsletter_' . self::ANNA => '1', 'options_' . self::ANNA => 'x', 'widget_custom' => serialize([self::ANNA => ['x' => 1]]), 'widget_json' => '{"' . self::ANNA . '":{"x":1}}',
+            'widget_block' => serialize([2 => ['content' => 'Mail &#97;nna&#64;ex&#97;mple.com', 'n' => 1]]),
         ];
         foreach ($options as $name => $value) {
             $this->insert('options', ['option_name' => $name, 'option_value' => $value]);
