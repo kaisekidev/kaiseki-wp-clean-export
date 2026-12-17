@@ -17,7 +17,7 @@ You need PHP 8.2 or newer with `mysqli` on your machine, PHP 8.1 or newer and WP
 Run the command in the folder of the project. **`pull` and `import` empty the local database.**
 
 ```bash
-DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
+WP_ENV=local DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
   vendor/bin/wp-clean-export pull --ssh=user@server.example --path=/path/to/site
 ```
 
@@ -38,10 +38,17 @@ DB_HOST=127.0.0.1 DB_NAME=mysite DB_USER=me DB_PASSWORD=secret \
 | `--site=FILE` | the rules of the site; without it, the tool reads `config/clean-export.php` in the current folder |
 | `--db-host`, `--db-name`, `--db-user` | the local database, when it is not in `DB_HOST`, `DB_NAME` and `DB_USER`; the password comes only from `DB_PASSWORD` |
 | `--allow-remote-db` | allows a database host that does not look local |
-| `--report=FILE` | also writes the messages of the exporter to a file |
+| `--report=FILE` | also writes the messages of the exporter to a file that only you can read |
 | `--redact=DIR` | also looks for names, see [below](#look-for-names-optional) |
 
-The command stops at the first problem. A dump that is cut off, damaged or not made by this tool never touches the database. When the import or the check after it fails, the database is empty afterwards, never half clean. Commands that use the local database refuse to run where `WP_ENV` is `production` or `staging`, and on a database that is not on this machine.
+The command stops at the first problem. A dump that is cut off, damaged or not made by this tool never touches the database. When the import or the check after it fails, or when you stop it, the database is empty afterwards, never half clean. Only a hard stop, such as `kill -9`, a crash, or Ctrl-C in a PHP without the extension `pcntl`, can leave a part of a copy behind. Then the table `wpce_import_not_finished` is still there: `check` refuses this database, and the next import empties it.
+
+Commands that use the local database run only in the right place:
+
+- `WP_ENV` or `WP_ENVIRONMENT_TYPE` must be set, and each of them that is set must be `local`, `development`, `dev`, `test` or `testing`. WordPress takes a site without this setting for production, and so does this tool.
+- The database must be on this machine: `localhost`, `127.0.0.1`, `::1`, a socket, or the database container of DDEV.
+- It must not be the database that the dump was made of.
+- `pull` and `import` empty only a database that holds a WordPress site, a stopped import or nothing.
 
 ### In a script of the project
 
@@ -60,10 +67,11 @@ vendor/bin/wp-clean-export pull --ssh="$SSH_LOGIN" --port="$SSH_PORT" --path="$P
 ## What you get
 
 - **Users.** Every account keeps its ID and roles and gets an invented name, login and address and a password that cannot work. Only an account that the site file names in `keep_accounts` stays as it is and can log in. Sessions, application passwords and reset keys go for everybody.
-- **Content.** Published posts stay unchanged. Drafts, private posts, posts with a password, revisions and form entries are left out, with their meta. A file that belongs to such a post is left out too, except when an exported post shows it.
+- **Content.** Published posts stay unchanged. Drafts, private posts, posts with a password, revisions and form entries are left out, with their meta. A file that was uploaded to such a post, or to a post that is deleted, is left out too, except when an exported post shows it.
 - **Pictures.** The photo fields that WordPress reads out of a picture (credit, copyright, caption, title, keywords …) stay, but addresses in them become `redacted@example.invalid`.
-- **Comments.** The comments of exported posts keep their place and status. Text, name, address and web page are replaced, except for comments by an account that stays. IP address and browser are emptied for all.
-- **Settings.** Addresses become `redacted@example.invalid`. Passwords, keys and tokens are emptied. Serialized values and JSON stay valid.
+- **Comments.** The comments of exported posts keep their place and status. Text, name, address and web page are replaced, except for comments by an account that stays. When such a comment holds the address of somebody else, its text is replaced too. IP address and browser are emptied for all.
+- **Settings.** Addresses become `redacted@example.invalid`, also in the keys of a list. An address in a form that cannot be replaced, for example with some letters as HTML entities, empties the text that holds it. Passwords, keys and tokens are emptied. They are found by the words in their name, and too much is better than too little: `design_token` is emptied too. Serialized values and JSON stay valid.
+- **Table definitions.** Comments in them are removed, and so are default texts that hold an address or belong to a column that is exported empty.
 - **Logs, carts, orders, statistics, queues, search logs, indexes.** The tables are there and empty.
 - **Mail.** Plugins that send mail through a service or copy data to one are switched off, and their settings are left out.
 
@@ -169,18 +177,20 @@ A column that the rule does not name is exported empty, and the report names it.
 
 Some sites store a whole record in one serialized meta value, with public and private data in it. `postmeta_parts` names the parts that stay. Every other text becomes empty, every other number 0. Nothing is made up.
 
-- The path has dots between the keys. `#` stands for a number and `*` for anything.
-- `… if path=a|b` keeps the part only when the value is `a` or `b`. `!=` is the opposite. `*` is allowed in the value.
+- The path has dots between the keys. `#` stands for a number and `*` for anything. The path behind `if` cannot have a `*`, and not more `#` than the part.
+- `… if path=a|b` keeps the part only when the value is `a` or `b`. `!=` is the opposite, and does not look at upper and lower case or at spaces around the value. `*` is allowed in the value. Yes and no are `1` and `0`.
 - `… if path in other.path` keeps the part only when the value is one of the values at the other path.
 - A `#` in the path before `=`, `!=` or `in` means the same entry as the `#` in the part. So `rooms.#.note if rooms.#.id in open_rooms.#` decides for each room on its own.
 - A part has at most one condition.
-- **In doubt the part goes:** when the value that decides is not in the record, the part is emptied, also with `!=`. A record that cannot be read becomes empty.
+- **In doubt the part goes:** when the value that decides is not in the record, or is empty, the part is emptied, also with `!=`. A record that cannot be read becomes empty.
 
 What stays here stays as it is, also an email address or a phone number.
 
 ## What is not known is left out
 
-A table, column, post type, status, meta key, taxonomy or option that no rule names is **not exported**. The report lists it as `UNKNOWN` with the number of rows. Numbers in names are shown as `#`, and addresses in names are hidden. An unknown option is exported only when its value is a switch, a small number, a version, a time stamp or a colour.
+A table, column, post type, status, meta key, taxonomy or option that no rule names is **not exported**. The report lists it as `UNKNOWN` with the number of rows. Numbers in names are shown as `#`, and a name that holds an address is shown as `<email>`. Such a name is never exported, also when a rule with `*` fits. A person's name in the name of a key or table cannot be recognised: it stays readable in the report, which is written on your machine, so do not pass the report on without a look.
+
+Unknown options with only a switch, a number or a version have their own list in the report, because their values are harmless and you can decide faster. They are left out too: the name of an option can also say something about a person.
 
 Review the list once per site, and again when the site gets a new plugin:
 
@@ -209,6 +219,7 @@ A hit is only a hint, with many false ones: check the place by hand. It never st
 - **Published content is not changed.** A name, an address or a phone number that is public on the site is also in the copy. "Public" is the state of the database that you export: what was taken off the site later is still in an older copy.
 - **Names and phone numbers in free text of settings** can stay, for example in the text of an automatic mail or in the title of a form. Rules remove email addresses and keys there, but do not recognise a name or a phone number. The same is true for the photo fields of a picture.
 - **A wrong rule.** When a site file keeps a key that holds personal data without an address, the check does not see it. The check finds email addresses, accounts that are not invented, and login secrets.
+- **An address that is written for people only**, such as `anna (at) example.com`, or with HTML tags in it. Addresses with HTML, URL or JavaScript encoding are found.
 - **Files.** The tool copies the database only. Uploads can hold personal data too.
 - **Access to the server.** Who can log in to the server can still read everything there.
 - **Mail settings outside the database.** Mail settings in `.env` or `wp-config.php` are not changed. Use local ones.
@@ -231,11 +242,13 @@ composer check   # check-deps, cs-check, phpstan, phpunit
 
 [server/export.php](server/export.php) is the part that runs on the server. It must stay one file that needs nothing else, and valid for PHP 8.1: `composer phpstan` checks it against that version.
 
-The integration tests run the whole path on an invented site, with a fake `ssh` and the WP-CLI from `vendor/`. They need a MySQL or MariaDB server and are skipped without one. They make and drop the databases `wpce_test_src` and `wpce_test_dst`:
+The integration tests run the whole path on an invented site, with a fake `ssh` and the WP-CLI from `vendor/`. They need a MySQL or MariaDB server only for tests, with a user who may do everything, and are skipped without one. They make and drop the databases `wpce_test_src` and `wpce_test_dst`:
 
 ```bash
 WPCE_TEST_HOST=127.0.0.1:3306 WPCE_TEST_USER=root WPCE_TEST_PASSWORD=root composer phpunit
 ```
+
+Before a release, run them also on a server that was started with `--character-set-server=latin1`.
 
 Tests use invented data only. Rules, names and data of a real site do not belong in this repository.
 

@@ -14,4 +14,6 @@ First version.
 - `keep_accounts`: the domains and addresses whose accounts stay. There is no default.
 - `postmeta_parts`: the public parts of a record that mixes public and private data, with conditions per record.
 - Email addresses are removed from the photo fields of pictures (`image_meta`).
+- The search for addresses also finds encoded ones. It is wider than the cleaner: what cannot be replaced is emptied.
+- `pull` and `import` refuse a site that is not clearly a local one, their own source, and a database without WordPress. A stopped import leaves an empty database, or after a hard kill a marker that `check` refuses.
 - `--redact`: an optional search for names in the texts of settings and forms.
