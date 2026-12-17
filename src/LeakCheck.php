@@ -13,8 +13,6 @@ use function implode;
 use function in_array;
 use function ksort;
 use function preg_match;
-use function preg_match_all;
-use function preg_replace;
 use function str_starts_with;
 use function strlen;
 use function substr;
@@ -101,7 +99,7 @@ final class LeakCheck
                 if ($this->isAccountPlace("$name.$column") && $this->accounts->keeps($value)) {
                     continue;
                 }
-                foreach (self::addresses((string)$value) as $address) {
+                foreach (Wpce_Text::addresses((string)$value) as $address) {
                     if (!$this->isExpected("$name.$column", $address)) {
                         $this->hit(self::place($name, $column, $row), $public || $this->allowed->decide("$name.$column") === 'keep');
                     }
@@ -111,38 +109,20 @@ final class LeakCheck
     }
 
     /**
-     * @param string $value
-     *
-     * @return list<string>
-     */
-    private static function addresses(string $value): array
-    {
-        // Cheap test first: an address needs one of these.
-        if (preg_match('/@|%40|&#0?64;|&commat;/i', $value) !== 1) {
-            return [];
-        }
-        if (preg_match_all(Wpce_Text::MAIL, $value, $m) === false) {
-            preg_match_all('/[\w.%+\-]+@[\w\-]+(?:\.[\w\-]+)+/', $value, $m); // not valid UTF-8
-        }
-
-        return array_map(static fn(string $a): string => (string)preg_replace('/%40|&#0?64;|&commat;/i', '@', $a), $m[0]);
-    }
-
-    /**
-     * A made-up address, or the address of an account that stays, in a place where accounts have their address.
+     * A made-up address, or the address of an account that stays, in a place that belongs to accounts.
      *
      * @param string $place
      * @param string $address
      */
     private function isExpected(string $place, string $address): bool
     {
-        return preg_match('/@example\.invalid\z/i', $address) === 1
+        return Wpce_Text::is_made_up($address)
             || ($this->isAccountPlace($place) && $this->accounts->keeps($address));
     }
 
     private function isAccountPlace(string $place): bool
     {
-        return preg_match('/\A(?:(?:users|usermeta)\..*|comments\.comment_author_email)\z/', $place) === 1;
+        return preg_match('/\A(?:(?:users|usermeta)\..*|comments\.comment_(?:author|author_email|author_url|content))\z/', $place) === 1;
     }
 
     /**

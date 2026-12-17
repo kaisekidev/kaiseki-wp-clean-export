@@ -11,8 +11,17 @@ use PHPUnit\Framework\TestCase;
 use Wpce_Error;
 
 use function count;
+use function escapeshellarg;
+use function exec;
 use function file_get_contents;
+use function file_put_contents;
+use function implode;
 use function preg_match;
+use function sys_get_temp_dir;
+use function tempnam;
+use function unlink;
+
+use const PHP_BINARY;
 
 final class RulesTest extends TestCase
 {
@@ -25,6 +34,7 @@ final class RulesTest extends TestCase
     {
         $rules = Rules::builtIn()->all();
         self::assertGreaterThan(100, count($rules['tables']));
+        unset($rules['options_simple']); // built in only
         self::assertSame($rules['post_types'], Rules::builtIn()->with($rules)->all()['post_types']);
     }
 
@@ -108,9 +118,27 @@ final class RulesTest extends TestCase
         yield 'parts without a post type' => [['postmeta_parts' => ['record' => ['a']]], "write 'post_type/key'"];
         yield 'parts with a wildcard' => [['postmeta_parts' => ['page/rec*' => ['a']]], "write 'post_type/key'"];
         yield 'parts of an unknown post type' => [['postmeta_parts' => ['musuem/record' => ['a']]], 'no rule in post_types exports this post type'];
-        foreach (['a if', 'a if b', 'a if b=', 'a b', '', 'a if b in', 'a if b=c if d=e'] as $part) {
+        foreach (['rooms.*.n if rooms.*.h!=1', 'phone if flags.#.hidden!=1', 'a if', 'a if b', 'a if b=', 'a b', '', 'a if b in', 'a if b=c if d=e'] as $part) {
             yield "part \"$part\"" => [['postmeta_parts' => ['page/record' => [$part]]], 'cannot read the part'];
         }
+    }
+
+    public function testANameOfDigitsKeepsItsName(): void
+    {
+        $rules = Rules::builtIn()->with(['post_types' => ['404' => 'content'], 'postmeta' => ['404' => ['note']], 'tables' => ['2024' => 'structure']])->all();
+        self::assertSame('content', $rules['post_types']['404']);
+        self::assertSame(['note'], $rules['postmeta']['404']);
+        self::assertSame('structure', $rules['tables']['2024']);
+    }
+
+    public function testASiteFileThatEndsTheCommandIsAnError(): void
+    {
+        $file = (string)tempnam(sys_get_temp_dir(), 'wpce');
+        file_put_contents($file, "<?php if (!defined('ABSPATH')) { exit; } return [];");
+        exec(PHP_BINARY . ' ' . escapeshellarg(__DIR__ . '/../../bin/wp-clean-export') . ' check ' . escapeshellarg("--site=$file") . ' 2>&1', $out, $exit);
+        unlink($file);
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('the site file ended the command', implode("\n", $out));
     }
 
     public function testTheExampleInTheReadmeIsValid(): void

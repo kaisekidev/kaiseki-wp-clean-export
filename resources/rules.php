@@ -213,18 +213,26 @@ return [
         'author' => ['user_id', 'user_id_*', 'author_category', '!user_email*', '!user_login*', '!user_url*', '!first_name*', '!last_name*', '!description', '!job_title', '!avatar*'],
     ],
 
-    // Options are exported after cleaning. Transients are never read. An option that is not listed is exported only when its
-    // value is a switch, a small number, a version, a time stamp or a colour.
+    // Only when the value is a switch, a small number, a version, a time stamp, a colour or a list of IDs: names that are too
+    // general to trust, and switches of WordPress. A site file cannot add to this list: it names its options in "options".
+    'options_simple' => explode(' ', 'admin_email_lifespan auto_update_core_* blog_public comment_max_links comment_moderation comment_previously_approved comment_registration comments_notify '
+        . 'comments_per_page db_upgraded db_version default_email_category default_link_category default_pingback_flag embed_autourls embed_size_* fresh_site gmt_offset hack_file https_migration_required '
+        . 'initial_db_version large_size_* link_manager_enabled medium_large_size_* medium_size_* moderation_notify page_comments posts_per_page posts_per_rss require_name_email rss_use_excerpt '
+        . 'show_avatars show_comments_cookies_opt_in start_of_week theme_switched thread_comments thread_comments_depth thumbnail_crop thumbnail_size_* uploads_use_yearmonth_folders use_balanceTags '
+        . 'use_smilies use_trackback users_can_register wp_calendar_block_has_published_posts wp_force_deactivated_plugins '
+        . 'popmake_default_theme disable_popup_* *_version *-version *Version *_db_ver *_children cme_* ep_* mla_* pp_* pum_* rda_* tec_*'),
+
+    // Options are exported after cleaning. Transients are never read.
     'options' => explode(' ', 'siteurl home blogname blogdescription WPLANG admin_email active_plugins template stylesheet current_theme theme_mods_* widget_* sidebars_widgets {prefix}user_roles '
         . 'permalink_structure category_base tag_base date_format time_format timezone_string links_updated_date_format blog_charset html_type default_role default_comments_page rg_form_version default_comment_status default_ping_status '
         . 'show_on_front page_on_front page_for_posts wp_page_for_privacy_policy sticky_posts site_icon site_logo nav_menu_options upload_path upload_url_path avatar_default avatar_rating '
-        . 'comment_order close_comments_* default_category default_post_format wp_attachment_pages_enabled wp_collaboration_enabled *_children uninstall_plugins bedrock_autoloader '
+        . 'comment_order close_comments_* default_category default_post_format wp_attachment_pages_enabled wp_collaboration_enabled uninstall_plugins bedrock_autoloader '
         // ACF option pages and plugin settings
         . 'options_* _options_* acf_version acf_site_health cptui_* duplicate_post_* tadv_settings tadv_admin_settings image_default_* classic-editor-* disable_comments_options bodhi_svgs_settings '
         . 'wpseo wpseo_titles wpseo_social wpseo_taxonomy_meta wpseo_llmstxt wpseo-premium-* BorlabsCookie* woocommerce_* rg_gforms_* gform_* ninja_forms_settings nf_form_* wp_rocket_settings '
-        . 'rocket_* relevanssi_* WP_Email_Encoder_Bundle_options capsman_frontend_features_elements elasticpress_weighting wpseo_news wpmc_options relevanssi_index_user_fields relevanssi_trim_logs gf_db_version gf_previous_db_version gf_rest_api_db_version tribe_events_calendar_options tribe_customizer tec_* cpac_options_* ac_sorting_* presspermit_* publishpress_* capability-manager* cme_* pp_* '
-        . 'multiple_authors_* search-filter* search_filter_* popmake_settings popup_maker_* pum_* ml-slider* metaslider_* nestedpages_* nested_pages_* mla_* tablepress_* bcn_options '
-        . 'redirection_options happyfiles_* expirationdate* ep_* yarpp xmlsf_* login_designer* rsa_options rda_* ez-toc-settings wpuxss_eml_* ACFFA_* acffa_settings cpto_options '
+        . 'rocket_* relevanssi_* WP_Email_Encoder_Bundle_options capsman_frontend_features_elements elasticpress_weighting wpseo_news wpmc_options relevanssi_index_user_fields relevanssi_trim_logs gf_db_version gf_previous_db_version gf_rest_api_db_version tribe_events_calendar_options tribe_customizer cpac_options_* ac_sorting_* presspermit_* publishpress_* capability-manager* '
+        . 'multiple_authors_* search-filter* search_filter_* popmake_settings popup_maker_* pum_completed_upgrades pum_db_versions ml-slider* metaslider_* nestedpages_* nested_pages_* mla_taxonomy_support tablepress_* bcn_options '
+        . 'redirection_options happyfiles_* expirationdate* ep_feature_settings ep_feature_requirement_statuses ep_host ep_language ep_bulk_setting yarpp xmlsf_* login_designer* rsa_options rda_access_switch rda_access_cap rda_redirect_url rda_enable_profile rda_login_message ez-toc-settings wpuxss_eml_* ACFFA_* acffa_settings cpto_options '
         . 'apmega_settings apmm_* hustle_settings addtoany_options redux-framework* '
         // known and left out: keys, accounts, recipients, people, caches
         . '!auth_key !auth_salt !logged_in_* !nonce_key !nonce_salt !secure_auth_* !secret_key !mailserver_* !recovery_keys !recovery_mode_email_last_sent !new_admin_email !cron !rewrite_rules '

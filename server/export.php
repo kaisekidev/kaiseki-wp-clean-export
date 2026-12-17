@@ -22,28 +22,96 @@ final class Wpce_Text
 {
     public const FAKE_MAIL = 'redacted@example.invalid';
 
-    /** Local part, @ (also URL or HTML encoded), domain with a dot. Names like logo@2x.png are no address. */
-    public const MAIL = '/[\p{L}\p{N}._%+\-]*[\p{L}\p{N}_+\-](?:@|%40|&#0?64;|&commat;)(?![\p{L}\p{N}.\-]*\.(?:png|jpe?g|gif|svg|webp|avif|css|js)\b)(?:[\p{L}\p{N}](?:[\p{L}\p{N}\-]*[\p{L}\p{N}])?\.)+[\p{L}][\p{L}\p{N}\-]*[\p{L}\p{N}]/iu';
+    private const LETTER = '[\p{L}\p{M}\p{N}._%+\-]';
 
-    /** Replaces every address. A text that is not valid UTF-8 cannot be searched: null. */
+    /** A name like logo@2x.png is a picture for a sharp screen and no address. */
+    private const DOMAIN = '(?!\d+(?:\.\d+)?x[\w\-]*\.(?:png|jpe?g|gif|svg|webp|avif)(?![\p{L}\p{N}_\-]|\.[\p{L}\p{N}]))'
+        . '(?:[\p{L}\p{M}\p{N}_\-]+\.)+\p{L}[\p{L}\p{M}\p{N}_\-]+';
+
+    /** What the cleaner can replace in its place. An escape like \n or \u003c in front is no part of the address. */
+    private const MAIL = '/(?:\\\\(?:u[0-9a-f]{4}|[nrtbf])\K|(?<!' . self::LETTER . '))' . self::LETTER . '+[!#$*^~]*'
+        . '(?:@|＠|﹫|%40|&#0*64;|&#x0*40;|&commat;|\\\\u0040)' . self::DOMAIN . '/iu';
+
+    /** What counts as an address in a decoded text: more than the cleaner can replace. */
+    private const ANY_MAIL = '/(?:(?<!\\\\)\\\\++[nrtbf]|(?<!' . self::LETTER . '))(?:' . self::LETTER . '+[!#$*^~]*|"[\p{L}\p{N}][^"\r\n@]{0,62}")'
+        . '@(?:' . self::DOMAIN . '|\[(?:\d|ipv6)[^\]\s]*\]?|\d{1,3}(?:\.\d{1,3}){3}(?![\w.]))@?/iu';
+
+    /** Replaces every address. Null when one is left that cannot be replaced, or when the text cannot be searched. */
     public static function without_mail(string $v): ?string
     {
-        return preg_replace(self::MAIL, self::FAKE_MAIL, $v);
+        if (!self::has_mail($v)) {
+            return preg_match('//u', $v) ? $v : null;
+        }
+        $v = preg_replace(self::MAIL, self::FAKE_MAIL, $v);
+        return $v === null || self::has_mail($v) ? null : $v;
     }
 
-    /** True when a value cannot say anything about a person: a switch, a small number, a version, a time stamp, a colour. */
+    /** True when a text holds an address that is not made up. */
+    public static function has_mail(string $v): bool
+    {
+        return array_filter(self::addresses($v), static fn (string $a): bool => !self::is_made_up($a)) !== [];
+    }
+
+    public static function is_made_up(string $address): bool
+    {
+        return preg_match('/\A(?:redacted|user\d+|comment\d+)@example\.invalid\z/i', $address) === 1;
+    }
+
+    /**
+     * Every address in a text, decoded. This search is wider than the cleaner on purpose: it finds what the cleaner missed.
+     *
+     * @return list<string>
+     */
+    public static function addresses(string $v): array
+    {
+        // Cheap test first: without one of these there is no "@", also not an encoded one.
+        if (!preg_match('/[@%&]|\\\\[ux]|\xef\xbc\xa0|\xef\xb9\xab/i', $v)) {
+            return [];
+        }
+        $v = self::decode($v);
+        if (!str_contains($v, '@')) {
+            return [];
+        }
+        if (preg_match_all(self::ANY_MAIL, $v, $m) === false) {
+            return ['@']; // cannot be searched: in doubt there is one
+        }
+        return preg_replace('/\A\\\\+[nrtbf]/', '', $m[0]);
+    }
+
+    /** A copy for the search: without HTML, URL and JavaScript encoding (also twice), invisible characters and accents. */
+    private static function decode(string $v): string
+    {
+        for ($i = 0; $i < 5; $i++) {
+            $before = $v;
+            $v = preg_replace('/(?<!\\\\)\\\\++(?:u([0-9a-f]{4})|x([0-9a-f]{2}))/i', '&#x$1$2;', $v);
+            $v = html_entity_decode(preg_replace('/&#(x[0-9a-f]+|\d+);?/i', '&#$1;', rawurldecode($v)), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if ($v === $before) {
+                break;
+            }
+        }
+        if (!preg_match('//u', $v)) {
+            // A byte that is no UTF-8 counts as a letter.
+            $v = preg_replace('/(?:[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3})(*SKIP)(*F)|[\x80-\xff]/', 'x', $v);
+            $v = preg_match('//u', $v) ? $v : preg_replace('/[\x80-\xff]/', 'x', $v);
+        }
+        return strtr(preg_replace('/[\p{Cf}\p{Mn}\p{Me}]+/u', '', $v), ['＠' => '@', '﹫' => '@', '．' => '.', '。' => '.', '｡' => '.']);
+    }
+
+    /** True when a value says nothing about a person: a switch, a small number, a version, a time stamp, a colour, a list of IDs. */
     public static function is_harmless(string $v): bool
     {
         return preg_match('/\A(?:|-?\d{1,6}|1[4-9]\d{8}|yes|no|on|off|true|false|none|null|default|enabled|disabled|a:0:\{\}|\[\]|\{\}'
-            . '|v?\d{1,3}(?:\.\d{1,4}){1,2}(?:[.\-]?(?:alpha|beta|rc)[.\-]?\d*)?|#[0-9a-f]{3}(?:[0-9a-f]{3})?)\z/i', $v) === 1;
+            . '|v?\d{1,3}(?:\.\d{1,4}){1,2}(?:[.\-]?(?:alpha|beta|rc)[.\-]?\d*)?|#[0-9a-f]{3}(?:[0-9a-f]{3})?|(?:a:\d+:\{|i:\d{1,7};|\})+)\z/i', $v) === 1;
     }
 
-    /** A key name for the report: addresses, long hex strings and numbers are masked. */
-    public static function mask(string $name): string
+    /** A name for the report, which leaves the server. Nobody can tell where an address in a name begins, so all of it is hidden. */
+    public static function mask(string $name, bool $numbers = true): string
     {
-        $name = preg_replace('/[^\s_]*@[^\s_]*/', '<email>', $name);
+        if (self::has_mail($name) || str_contains(self::decode($name), '@')) {
+            return '<email>';
+        }
         $name = preg_replace('/[0-9a-f]{12,}/i', '<hex>', $name);
-        $name = preg_replace('/\d+/', '#', $name);
+        $name = $numbers ? preg_replace('/\d+/', '#', $name) : $name;
         return substr(preg_replace('/[^\x20-\x7e]+/', '?', $name), 0, 100);
     }
 }
@@ -72,17 +140,17 @@ final class Wpce_Accounts
         return $this->regex !== null && preg_match($this->regex, (string) $address) === 1;
     }
 
-    /** True when a text holds an address of somebody else. A text that is not valid UTF-8 counts as one when it has an "@". */
+    /** True when a text holds an address of somebody else. */
     public function has_foreign_mail(string $v): bool
     {
-        if (preg_match_all(Wpce_Text::MAIL, $v, $m) === false) {
-            return str_contains($v, '@');
-        }
-        return (bool) array_filter($m[0], fn (string $a): bool => !$this->keeps($a));
+        return !$this->keeps($v) && array_filter(Wpce_Text::addresses($v), fn (string $a): bool => !$this->keeps($a)) !== [];
     }
 }
 
-/** Changes the strings inside a serialized value without creating objects, so the plugin classes are not needed. */
+/**
+ * Changes the strings and numbers inside a serialized value without creating objects, so the plugin classes are not needed.
+ * Addresses in the keys are always replaced.
+ */
 final class Wpce_Serialized
 {
     private int $at = 0;
@@ -96,7 +164,7 @@ final class Wpce_Serialized
         return preg_match('/\A(?:[aOCE]:\d+:|s:\d+:"|[ibd]:[^;]*;\z|N;\z)/', $s) === 1;
     }
 
-    /** @param callable(string,string):string $change gets a string and its key path. Returns null for a broken value. */
+    /** @param callable(string,string):string $change gets a string or number and its key path. Returns null for a broken value. */
     public static function map(string $s, callable $change, string $path = ''): ?string
     {
         $walker = new self($s, $change);
@@ -129,8 +197,11 @@ final class Wpce_Serialized
         if ($depth > 200) {
             return null;
         }
-        if ($m = $this->token('/N;|b:[01];|i:[+-]?\d+;|d:[^;]{1,40};|[rR]:\d+;/')) {
+        if ($m = $this->token('/N;|b:[01];|[rR]:\d+;/')) {
             return $m[0];
+        }
+        if ($m = $this->token('/([id]):([+-]?\d+|(?<=d:)(?:[+-]?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?|-?INF|NAN));/')) {
+            return ($this->change)($m[2], $path) === $m[2] ? $m[0] : "$m[1]:0;";
         }
         if ($m = $this->token('/s:(\d+):/')) {
             $text = $this->text((int) $m[1]);
@@ -166,10 +237,10 @@ final class Wpce_Serialized
                 $parts[] = $k[0];
             } elseif ($k = $this->token('/s:(\d+):/')) {
                 $key = $this->text((int) $k[1]);
-                if ($key === null || !$this->token('/;/')) {
+                if ($key === null || !$this->token('/;/') || ($key = Wpce_Text::without_mail($key)) === null) {
                     return null;
                 }
-                $parts[] = $k[0] . '"' . $key . '";';
+                $parts[] = 's:' . strlen($key) . ':"' . $key . '";';
                 $key = preg_replace('/\A\0[^\0]*\0/', '', $key); // private and protected properties
             } else {
                 return null;
@@ -186,7 +257,8 @@ final class Wpce_Serialized
 
 /**
  * Keeps the named parts of one serialized record that mixes public and private data, unchanged. Every other text becomes empty,
- * every other number 0. A part can have a condition, which is checked in the same record. In doubt the part goes.
+ * every other number 0. A part can have a condition, which is checked in the same record. In doubt the part goes: also when the
+ * value that decides is empty.
  *
  *   contact.phone                                        # stands for a number, * for anything
  *   contact.phone if state!=Hidden                       also "=a|b"; * is allowed in a value
@@ -198,7 +270,9 @@ final class Wpce_Parts
 
     public static function valid(string $part): bool
     {
-        return preg_match(self::PART, $part, $m) === 1 && !str_contains($m[4] ?? '', ' if ');
+        // With "*", or with a "#" that the part does not have, the condition would look at another entry than the part.
+        return preg_match(self::PART, $part, $m) === 1 && !str_contains($m[4] ?? '', ' if ')
+            && !str_contains($m[2] ?? '', '*') && substr_count($m[2] ?? '', '#') <= substr_count($m[1], '#');
     }
 
     /** @param list<string> $parts */
@@ -238,20 +312,21 @@ final class Wpce_Parts
     private static function values(array $flat, string $path, array $numbers = []): array
     {
         $paths = preg_grep(self::regex($path, $numbers), array_map('strval', array_keys($flat)));
-        return array_values(array_map(static fn (string $p): string => (string) $flat[$p], $paths));
+        return array_values(array_map(static fn (string $p): string => $flat[$p] === false ? '0' : (string) $flat[$p], $paths));
     }
 
     private static function holds(array $flat, array $m, array $numbers): bool
     {
         $found = self::values($flat, $m[2], $numbers);
-        if ($found === []) {
+        if ($found === [] || in_array('', array_map('trim', $found), true)) {
             return false;
         }
         if (isset($m[5])) {
             return array_intersect($found, self::values($flat, $m[5])) !== [];
         }
         $wanted = '/\A(?:' . str_replace(['\*', '\|'], ['.*', '|'], preg_quote($m[4], '/')) . ')\z/s';
-        return (preg_grep($wanted, $found) !== []) === ($m[3] === '=');
+        // What must not be there counts also in another case or with spaces around it.
+        return $m[3] === '=' ? preg_grep($wanted, $found) !== [] : preg_grep($wanted . 'iu', array_map('trim', $found)) === [];
     }
 
     /** @param array<string, mixed> $flat path => value */
@@ -293,17 +368,21 @@ final class Wpce_Parts
 /** Cleans a setting: addresses, secrets and IP addresses go, the structure stays valid. */
 final class Wpce_Scrubber
 {
-    private const SECRET_NAME = '/(?:^| )(?:pass|password|passwd|passphrase|pwd|secret|secrets|secrete|token|tokens|jwt|apikey|licen[cs]e|credential|credentials|salt|nonce|webhook|webhooks|bearer|oauth2?|signature|(?:api|private|access|secret|consumer|encryption|auth|client|master|account|app|security|licen[cs]e|captcha|edd|activation) (?:key|secret|token|id)|access code)(?: |$)/';
+    /** The first group counts also inside a word (smtppassword, clientsecret), the second only as a whole word. Too much is better than too little. */
+    private const SECRET_NAME = '/passw|passphrase|passcode|kennw|pwd|zugangs(?:code|daten)|secret|token|credential|webhook|bearer'
+        . '|(?:api|private|access|consumer|encryption|auth|client|master|account|app|security|licen[cs]e|captcha|edd|activation) ?key'
+        . '|(?:^| )(?:(?:db|ftp|smtp|mail|user|admin|login|auth|proxy)?pass|pw|jwt|salt|nonce|signature|oauth|licen[cs]es?|(?:access|auth|security) ?code'
+        . '|(?:api|private|access|consumer|encryption|auth|client|master|account|app|security|licen[cs]e|captcha|edd|activation) id)(?: |$)/';
 
     private const SECRET_FORM = '/\b(?:sk|rk|pk|whsec)_(?:live|test)_\w{8}|\bxox[abprs]-\w|\bAKIA[0-9A-Z]{12}|\bAIza[\w\-]{30}|\bSG\.[\w\-]{10}|\bgh[pousr]_\w{20}|\bey[\w\-]{8,}\.ey[\w\-]{8,}\.|-----BEGIN [A-Z ]*PRIVATE KEY|hooks\.(?:slack|zapier)\.com\/|\b[0-9a-f]{32}-us\d+\b|\bkey-[0-9a-f]{32}\b|:\/\/[^\/\s:@]+:[^\/\s:@]+@/';
 
-    /** How many broken values were emptied. */
+    /** How many values were emptied because they could not be read, or because an address in them could not be replaced. */
     public int $broken = 0;
 
     public static function is_secret_name(string $path): bool
     {
         $words = preg_replace('/([a-z0-9])([A-Z])/', '$1 $2', $path);
-        return preg_match(self::SECRET_NAME, strtolower(preg_replace('/[^A-Za-z0-9]+/', ' ', $words))) === 1;
+        return preg_match(self::SECRET_NAME, strtolower(preg_replace('/[^A-Za-z]+/', ' ', $words))) === 1;
     }
 
     /** True for a key that a machine made: long, without spaces, upper case, lower case and digits mixed, or 32 and more hex digits. */
@@ -314,11 +393,18 @@ final class Wpce_Scrubber
 
     public function value(string $v, string $path): string
     {
+        $v = $this->clean($v, $path);
+        // The parts are clean. Look at the whole again: JSON can hold a key twice, and only one of them was read.
+        return Wpce_Text::has_mail($v) ? $this->broken() : $v;
+    }
+
+    private function clean(string $v, string $path): string
+    {
         if ($v === '') {
             return '';
         }
         if (Wpce_Serialized::looks_like($v)) {
-            $out = Wpce_Serialized::map($v, fn (string $s, string $p): string => $this->value($s, $p), $path);
+            $out = Wpce_Serialized::map($v, fn (string $s, string $p): string => $this->clean($s, $p), $path);
             return $out ?? $this->broken();
         }
         if (preg_match('/\A\s*(?:\{\s*(?:\\\\?"|\})|\[\s*[\[{"\]\d])/', $v)) {
@@ -345,7 +431,8 @@ final class Wpce_Scrubber
         $v = Wpce_Text::without_mail($v) ?? $this->broken();
         if (preg_match('/(?:^|[^a-z])(?:ips?|addr|address|allow\w*|block\w*|white\w*|black\w*|ban\w*)(?:[^a-z]|$)/i', $path)) {
             $v = preg_replace('/\b(?:\d{1,3}\.){3}\d{1,3}\b/', '0.0.0.0', $v);
-            $v = preg_replace('/(?<![\w:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f:]*[0-9a-f](?![\w:])/i', '::', $v);
+            // IPv6, also short: two colons or more, but not a time like 12:30:00
+            $v = preg_replace('/(?<![\w:.])(?!\d{1,2}:\d\d:\d\d(?![\w:]))(?=[0-9a-f]*:[0-9a-f]*:)[0-9a-f:.]+(?![\w:])/i', '::', $v);
         }
         return $v;
     }
@@ -353,18 +440,27 @@ final class Wpce_Scrubber
     private function json(mixed $node, string $path, bool &$changed): mixed
     {
         if (is_string($node)) {
-            $new = $this->value($node, $path);
+            $new = $this->clean($node, $path);
             $changed = $changed || $new !== $node;
             return $new;
+        }
+        if (is_int($node) || is_float($node)) {
+            $secret = $this->clean((string) $node, $path) === '';
+            $changed = $changed || $secret;
+            return $secret ? 0 : $node;
         }
         if (is_array($node)) {
             foreach ($node as $k => $child) {
                 $node[$k] = $this->json($child, "$path.$k", $changed);
             }
         } elseif (is_object($node)) {
+            $out = new stdClass();
             foreach (get_object_vars($node) as $k => $child) {
-                $node->{$k} = $this->json($child, "$path.$k", $changed);
+                $key = Wpce_Text::without_mail((string) $k) ?? $this->broken();
+                $changed = $changed || $key !== (string) $k;
+                $out->{$key} = $this->json($child, "$path.$k", $changed);
             }
+            return $out;
         }
         return $node;
     }
@@ -392,8 +488,41 @@ final class Wpce_Photo
             if ($path === '') {
                 return (string) self::clean($s); // WordPress sometimes serializes twice
             }
-            return preg_match('/(?:\A|\.)image_meta(?:\.|\z)/', $path) === 1 ? (string) Wpce_Text::without_mail($s) : $s;
+            return preg_match('/(?:\A|\.)image_meta(?:\.|\z)/', $path) === 1 ? self::text($s) : $s;
         }) : null;
+    }
+
+    private static function text(string $s): string
+    {
+        return (string) (Wpce_Serialized::looks_like($s) ? Wpce_Serialized::map($s, self::text(...)) : Wpce_Text::without_mail($s));
+    }
+}
+
+/**
+ * Cleans a CREATE TABLE statement: comments go, and so do texts that hold an address. In a column that is exported empty every text
+ * goes that could say something, because its default value comes back with the import.
+ */
+final class Wpce_Schema
+{
+    private const NAME = '`(?:[^`]|``)*+`';
+    private const TEXT = "'(?:[^'\\\\]|''|\\\\.)*+'";
+
+    /** @param list<string> $emptied names of text columns */
+    public static function clean(string $sql, array $emptied = []): string
+    {
+        $sql = preg_replace_callback('/(' . self::NAME . ')|(\s+COMMENT\s*=?\s*)?(' . self::TEXT . ')/s', static fn (array $m): string => match (true) {
+            $m[1] !== '' => $m[0],
+            $m[2] !== '' => '',
+            default => Wpce_Text::has_mail($m[3]) ? "''" : $m[0],
+        }, $sql);
+        foreach ($emptied as $column) {
+            $sql = preg_replace_callback('/^\s*' . preg_quote("`$column`", '/') . ' .*$/m', static fn (array $line): string => preg_replace_callback(
+                '/' . self::TEXT . '/',
+                static fn (array $m): string => Wpce_Text::is_harmless(substr($m[0], 1, -1)) ? $m[0] : "''",
+                $line[0]
+            ), $sql);
+        }
+        return preg_replace(['/\sAUTO_INCREMENT=\d+/', '/\s*[\r\n]+\s*/'], ['', ' '], $sql);
     }
 }
 
@@ -446,6 +575,7 @@ final class Wpce_Exporter
     public const TRAILER = '-- wp-clean-export end';
 
     private const BINARY = ['binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob', 'geometry', 'point', 'linestring', 'polygon'];
+    private const TEXT = ['char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext'];
     private const NUMBER = ['tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'bit', 'year'];
 
     /** The columns of the tables that have their own code below. */
@@ -462,6 +592,17 @@ final class Wpce_Exporter
         'term_relationships' => 'object_id term_taxonomy_id term_order',
         'options' => 'option_id option_name option_value autoload',
     ];
+
+    private const NO_COMMENT = 'Comment text removed by wp-clean-export.';
+
+    /** Known and not public, so the report does not name them. */
+    private const PRIVATE_STATUSES = ['draft', 'pending', 'private', 'future', 'trash', 'auto-draft', 'inherit'];
+
+    /** A field with such a name can hold the ID of a file ... */
+    private const FILE_FIELD = '/thumbnail_id|image|img|logo|gallery|icon|photo|foto|bild|video|file|pdf|download|media|pic|slider|background/i';
+
+    /** ... but not with such an ending. */
+    private const NO_FILE_FIELD = '/(?:count|number|width|height|size|order|position|columns?|speed|duration|time|limit|total|year|date|opacity|type|style)\z/i';
 
     private array $columns = [];
     private array $estimate = [];
@@ -502,7 +643,8 @@ final class Wpce_Exporter
                 throw new Wpce_Error("table {$this->prefix}$needed not found: wrong prefix?");
             }
         }
-        $this->write(self::HEADER . ' | tool ' . self::VERSION . ' | run ' . $this->run . ' | prefix ' . $this->prefix . ' | ' . gmdate('Y-m-d\TH:i:s\Z') . "\n");
+        $this->write(self::HEADER . ' | tool ' . self::VERSION . ' | run ' . $this->run . ' | prefix ' . $this->prefix
+            . ' | source ' . Wpce_Connection::identity($this->db, $this->run) . ' | ' . gmdate('Y-m-d\TH:i:s\Z') . "\n");
         foreach (['NAMES utf8mb4', 'FOREIGN_KEY_CHECKS=0', 'UNIQUE_CHECKS=0', "SQL_MODE='NO_AUTO_VALUE_ON_ZERO'", "TIME_ZONE='+00:00'"] as $set) {
             $this->write("SET $set;\n");
         }
@@ -569,6 +711,9 @@ final class Wpce_Exporter
     {
         $tables = $this->db->query('SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME');
         foreach ($tables->fetch_all() as [$table, $type, $engine, $rows]) {
+            if (str_contains($table, '`')) {
+                throw new Wpce_Error('the name of the table ' . Wpce_Text::mask($table, false) . ' holds a backtick: not supported');
+            }
             if ($type !== 'BASE TABLE') {
                 $this->unknown['views'][$table] = 0;
                 continue;
@@ -576,11 +721,14 @@ final class Wpce_Exporter
             $this->columns[$table] = [];
             $this->estimate[$table] = (int) $rows;
             if (strcasecmp((string) $engine, 'InnoDB') !== 0) {
-                $this->notes[] = "table $table uses $engine: it is not part of the consistent snapshot";
+                $this->notes[] = 'table ' . Wpce_Text::mask($table, false) . " uses $engine: it is not part of the consistent snapshot";
             }
         }
         $columns = $this->db->query('SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME, ORDINAL_POSITION');
         foreach ($columns->fetch_all() as [$table, $column, $type, $extra]) {
+            if (str_contains($column, '`')) {
+                throw new Wpce_Error('the name of a column in the table ' . Wpce_Text::mask($table, false) . ' holds a backtick: not supported');
+            }
             // A generated column is calculated again by the import.
             if (isset($this->columns[$table]) && !preg_match('/GENERATED|VIRTUAL|PERSISTENT/i', str_ireplace('DEFAULT_GENERATED', '', $extra))) {
                 $this->columns[$table][$column] = strtolower($type);
@@ -601,9 +749,6 @@ final class Wpce_Exporter
             while ($row = $result->fetch_assoc()) {
                 yield $row;
             }
-            if ($this->db->errno) {
-                throw new Wpce_Error('reading stopped: ' . $this->db->error);
-            }
         } finally {
             $result->free();
         }
@@ -613,9 +758,9 @@ final class Wpce_Exporter
     private function export(string $name, array $known, callable $change, string $from = '', string $extra = '', array $silent = []): void
     {
         $table = $this->prefix . $name;
-        $this->create($table);
         $all = $this->columns[$table];
         $columns = array_intersect_key($all, array_flip($known));
+        $this->create($table, array_keys(array_filter(array_diff_key($all, $columns), static fn (string $type): bool => in_array($type, [...self::TEXT, ...self::BINARY], true))));
         foreach (array_diff_key($all, $columns, array_flip($silent)) as $column => $_) {
             $this->unknown['columns']["$name.$column"] = $this->estimate[$table];
         }
@@ -663,11 +808,10 @@ final class Wpce_Exporter
         return "'" . $this->db->real_escape_string((string) $v) . "'"; // no raw line break: one statement is one line
     }
 
-    private function create(string $table): void
+    private function create(string $table, array $emptied = []): void
     {
-        $sql = $this->db->query("SHOW CREATE TABLE `$table`")->fetch_row()[1];
-        $sql = preg_replace('/\sAUTO_INCREMENT=\d+/', '', $sql);
-        $this->write(preg_replace('/\s*[\r\n]+\s*/', ' ', $sql) . ";\n");
+        $sql = Wpce_Schema::clean($this->db->query("SHOW CREATE TABLE `$table`")->fetch_row()[1], array_map('strval', $emptied));
+        $this->write("$sql;\n");
     }
 
     private function write(string $s): void
@@ -702,10 +846,10 @@ final class Wpce_Exporter
     }
 
     /** A meta row: true when its key is known. An ACF reference (_name => field_...) follows the field "name". */
-    private function meta(string $list, string $group, array $row, ?callable $is_known = null): bool
+    private function meta(string $list, string $group, array $row): bool
     {
         $key = (string) $row['meta_key'];
-        $verdict = $this->matcher($list, $group)->decide($key);
+        $verdict = Wpce_Text::has_mail($key) ? 'unknown' : $this->matcher($list, $group)->decide($key);
         if ($verdict === 'unknown' && ($key[0] ?? '') === '_' && preg_match('/\A(?:_?field_[0-9a-z]+)+\z/', (string) $row['meta_value'])) {
             return $this->matcher($list, $group)->decide(substr($key, 1)) === 'keep';
         }
@@ -751,7 +895,7 @@ final class Wpce_Exporter
                     return null;
                 }
                 // A saved filter or a notice can hold the address of somebody else.
-                if ($this->accounts->has_foreign_mail((string) $m['meta_value'])) {
+                if ($this->accounts->has_foreign_mail((string) $m['meta_value']) || $this->accounts->has_foreign_mail($key)) {
                     $this->notes[] = 'meta of an unchanged account left out, it holds an address of somebody else: ' . Wpce_Text::mask($key);
                     return null;
                 }
@@ -774,11 +918,10 @@ final class Wpce_Exporter
     {
         $types = $this->rules['post_types'];
         $statuses = array_flip($this->rules['post_statuses']);
-        $seen = $left_out = $attachments = [];
-        foreach ($this->rows("SELECT ID, post_type, post_status, post_parent, post_password = '' AS open FROM `{$this->prefix}posts`") as $p) {
+        $left_out = $attachments = [];
+        foreach ($this->rows("SELECT ID, post_type, post_status, post_parent, CHAR_LENGTH(post_password) = 0 AS open FROM `{$this->prefix}posts`") as $p) {
             $id = (int) $p['ID'];
             $type = (string) $p['post_type'];
-            $seen[$id] = true;
             if (!isset($types[$type])) {
                 $this->missing('post_types', $type);
                 continue;
@@ -787,15 +930,18 @@ final class Wpce_Exporter
                 $left_out[] = $types[$type] === 'skip' ? $type : 'with a password';
             } elseif ($type === 'attachment' ? $p['post_status'] !== 'inherit' : !isset($statuses[$p['post_status']])) {
                 $left_out[] = 'not published';
+                if (!in_array($p['post_status'], self::PRIVATE_STATUSES, true)) {
+                    $this->missing('post_statuses', (string) $p['post_status']);
+                }
             } elseif ($type === 'attachment' && (int) $p['post_parent'] > 0) {
                 $attachments[$id] = (int) $p['post_parent'];
             } else {
                 $this->posts[$id] = $type;
             }
         }
-        // A file that was uploaded to a post that is not exported stays out, except when an exported post shows it.
+        // A file that was uploaded to a post that is not exported, or is deleted, stays out, except when an exported post shows it.
         foreach ($attachments as $id => $parent) {
-            if (isset($this->posts[$parent]) || !isset($seen[$parent])) {
+            if (isset($this->posts[$parent])) {
                 $this->posts[$id] = 'attachment';
                 unset($attachments[$id]);
             }
@@ -824,14 +970,13 @@ final class Wpce_Exporter
                     continue;
                 }
                 if ($key === null) {
-                    preg_match_all('/wp-image-(\d+)|"(?:id|mediaId|image|imageId)":"?(\d+)|\bids="?([\d,]+)/', (string) $text, $m);
-                    $text = implode(',', array_merge($m[1], $m[2], $m[3]));
-                } elseif (!preg_match('/thumbnail_id|image|img|logo|gallery|icon|photo|foto|bild|video|file|pdf|download|media|pic|slider|background/i', $key)
-                    || $this->matcher('postmeta', $type)->decide($key) !== 'keep') {
+                    $ids = self::files_in_content((string) $text);
+                } elseif (self::is_file_field($key) && $this->matcher('postmeta', $type)->decide($key) === 'keep') {
+                    $ids = self::files_in_field($text);
+                } else {
                     continue;
                 }
-                preg_match_all('/\d+/', $text, $m);
-                foreach ($m[0] as $id) {
+                foreach ($ids as $id) {
                     if (isset($files[(int) $id])) {
                         $this->posts[(int) $id] = 'attachment';
                         unset($files[(int) $id]);
@@ -839,6 +984,57 @@ final class Wpce_Exporter
                 }
             }
         }
+    }
+
+    private static function is_file_field(string $name): bool
+    {
+        return preg_match(self::FILE_FIELD, $name) === 1 && preg_match(self::NO_FILE_FIELD, $name) !== 1;
+    }
+
+    private static function is_number(string $v): bool
+    {
+        return preg_match('/\A\d+\z/', $v) === 1;
+    }
+
+    /**
+     * The IDs in a number or a serialized field. Lengths, positions and values like "width" are no IDs.
+     *
+     * @return list<string>
+     */
+    public static function files_in_field(string $value): array
+    {
+        if (self::is_number($value)) {
+            return [$value];
+        }
+        $ids = [];
+        Wpce_Serialized::map($value, static function (string $v, string $path) use (&$ids): string {
+            $key = substr((string) strrchr(".$path", '.'), 1);
+            if (self::is_number($v) && (self::is_number($key) || preg_match('/\A(?:.*_)?ids?\z/i', $key) || self::is_file_field($key))) {
+                $ids[] = $v;
+            }
+            return $v;
+        });
+        return $ids;
+    }
+
+    /**
+     * The IDs of the files that a text shows: the class that WordPress gives to a picture, galleries, and blocks. "id" is the ID of
+     * a file only in the blocks for media; in others it is a post, a term or a menu.
+     *
+     * @return list<string>
+     */
+    public static function files_in_content(string $text): array
+    {
+        preg_match_all('/\bwp-image-(\d+)|"(?:mediaId|image|imageId)":"?(\d+)"?(?=\s*[,}\]])/', $text, $m);
+        $ids = array_merge($m[1], $m[2]);
+        preg_match_all('/<!--\s+wp:(?:core\/)?(?:image|gallery|cover|media-text|video|audio|file)\s+(\{.*?\})\s+\/?-->/s', $text, $m);
+        foreach ($m[1] as $json) {
+            $block = json_decode($json, true);
+            $ids = array_merge($ids, [$block['id'] ?? ''], array_values((array) ($block['ids'] ?? [])));
+        }
+        preg_match_all('/\[\w*(?:gallery|playlist|slider)\w*\s[^\]]*?\bids=["\']?([\d,\s]+)/', $text, $m);
+        $ids = array_merge($ids, ...array_map(static fn (string $list): array => preg_split('/[,\s]+/', $list), $m[1]));
+        return array_values(array_filter(array_map(static fn ($id): string => is_scalar($id) ? (string) $id : '', $ids), self::is_number(...)));
     }
 
     private function posts(): void
@@ -906,9 +1102,12 @@ final class Wpce_Exporter
             $this->comments[$id] = true;
             $c['comment_author_IP'] = $c['comment_agent'] = '';
             // The account decides: anybody can type such an address into the comment form.
-            if (!isset($this->kept[(int) $c['user_id']])) {
+            $person = "{$c['comment_author']} {$c['comment_author_email']} {$c['comment_author_url']}";
+            if (!isset($this->kept[(int) $c['user_id']]) || $this->accounts->has_foreign_mail($person)) {
                 $c = array_merge($c, ['comment_author' => "Commenter $id", 'comment_author_email' => "comment$id@example.invalid",
-                    'comment_author_url' => '', 'comment_content' => 'Comment text removed by wp-clean-export.']);
+                    'comment_author_url' => '', 'comment_content' => self::NO_COMMENT]);
+            } elseif ($this->accounts->has_foreign_mail((string) $c['comment_content'])) {
+                $c['comment_content'] = self::NO_COMMENT;
             }
             return $c;
         });
@@ -983,10 +1182,13 @@ final class Wpce_Exporter
         $this->export('options', $this->known('options'), function (array $o) use ($disabled): ?array {
             $name = (string) $o['option_name'];
             $value = (string) $o['option_value'];
-            $verdict = $this->matcher('options')->decide($name);
-            if ($verdict === 'unknown' && (Wpce_Scrubber::is_secret_name($name) || !Wpce_Text::is_harmless($value))) {
-                $this->missing('options', $name);
-                return null;
+            $verdict = Wpce_Text::has_mail($name) ? 'unknown' : $this->matcher('options')->decide($name);
+            if ($verdict === 'unknown') {
+                $simple = Wpce_Text::is_harmless($value) && !Wpce_Scrubber::is_secret_name($name);
+                if (!$simple || Wpce_Text::has_mail($name) || $this->matcher('options_simple')->decide($name) !== 'keep') {
+                    $this->missing($simple ? 'options_simple' : 'options', $name);
+                    return null;
+                }
             }
             if ($verdict === 'skip') {
                 return null;
@@ -1048,16 +1250,18 @@ final class Wpce_Exporter
             $log("note: $note");
         }
         if ($this->scrub->broken) {
-            $log("note: {$this->scrub->broken} values could not be read and are now empty");
+            $log("note: {$this->scrub->broken} values could not be read or cleaned and are now empty");
         }
         $labels = ['tables' => 'tables', 'views' => 'views', 'columns' => 'columns (exported empty)', 'post_types' => 'post types', 'comment_types' => 'comment types',
             'taxonomies' => 'taxonomies', 'postmeta' => 'post meta keys', 'usermeta' => 'user meta keys', 'termmeta' => 'term meta keys',
-            'commentmeta' => 'comment meta keys', 'options' => 'options'];
+            'commentmeta' => 'comment meta keys', 'post_statuses' => 'post statuses', 'options' => 'options',
+            'options_simple' => 'options with only a switch, a number or a version'];
         foreach ($labels as $kind => $label) {
             if (!empty($this->unknown[$kind])) {
                 arsort($this->unknown[$kind]);
                 $log("UNKNOWN $label, left out (rows):");
                 foreach ($this->unknown[$kind] as $name => $n) {
+                    $name = in_array($kind, ['tables', 'views', 'columns'], true) ? Wpce_Text::mask((string) $name, false) : $name;
                     $log("    $name ($n)");
                 }
             }
@@ -1077,12 +1281,19 @@ final class Wpce_Connection
             $socket = substr($host, $at + 1);
             $host = substr($host, 0, $at) ?: 'localhost';
         } elseif (preg_match('/\A\[?([0-9a-f:]*:[0-9a-f:]*:[0-9a-f:]*)\]?(?::(\d+))?\z/i', $host, $m) || preg_match('/\A([^:]*):(\d+)\z/', $host, $m)) {
-            $host = $m[1];
+            $host = str_contains($m[1], ':') ? "[$m[1]]" : $m[1]; // mysqlnd wants an IPv6 address in brackets
             $port = isset($m[2]) ? (int) $m[2] : null;
         }
         $db = mysqli_init();
         $db->real_connect($host, $user, $password, $name, $port, $socket, $flags);
         return $db;
+    }
+
+    /** The same for two connections to the same database. The run number in it makes it say nothing to anybody else. */
+    public static function identity(mysqli $db, string $run): string
+    {
+        $row = $db->query('SELECT @@hostname, @@port, @@datadir, @@version, DATABASE()')->fetch_row();
+        return hash('sha256', $run . '|' . implode('|', $row));
     }
 }
 

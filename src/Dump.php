@@ -30,7 +30,7 @@ final class Dump
      * @param string           $file
      * @param string|null|null $run
      *
-     * @return array{prefix: string, tables: int, rows: int}
+     * @return array{prefix: string, tables: int, rows: int, run: string, source: string}
      */
     public static function verify(string $file, string|null $run = null): array
     {
@@ -39,7 +39,7 @@ final class Dump
             throw new Wpce_Error("this file cannot be read: $file");
         }
         $first = (string)fgets($in);
-        $header = '/\A' . preg_quote(Wpce_Exporter::HEADER, '/') . ' \| tool \S+ \| run ([0-9a-f]*) \| prefix (\w+) \| \S+\n\z/';
+        $header = '/\A' . preg_quote(Wpce_Exporter::HEADER, '/') . ' \| tool \S+ \| run ([0-9a-f]*) \| prefix (\w+) \| source ([0-9a-f]{64}) \| \S+\n\z/';
         if (preg_match($header, $first, $h) !== 1) {
             throw new Wpce_Error('this file was not made by wp-clean-export');
         }
@@ -60,7 +60,7 @@ final class Dump
                     throw new Wpce_Error('the checksum of the dump is wrong');
                 }
 
-                return ['prefix' => $h[2], 'tables' => (int)$t[1], 'rows' => (int)$t[2]];
+                return ['prefix' => $h[2], 'tables' => (int)$t[1], 'rows' => (int)$t[2], 'run' => $h[1], 'source' => $h[3]];
             }
             if (preg_match('/\A(?:SET |CREATE TABLE |INSERT INTO ).*;\n\z/s', $line) !== 1) {
                 break;

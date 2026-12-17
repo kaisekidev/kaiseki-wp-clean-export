@@ -9,13 +9,16 @@ use ErrorException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wpce_Accounts;
+use Wpce_Exporter;
 use Wpce_Matcher;
 use Wpce_Parts;
 use Wpce_Photo;
+use Wpce_Schema;
 use Wpce_Scrubber;
 use Wpce_Serialized;
 use Wpce_Text;
 
+use function json_encode;
 use function restore_error_handler;
 use function serialize;
 use function set_error_handler;
@@ -116,6 +119,68 @@ final class ExporterTest extends TestCase
         self::assertTrue($accounts->has_foreign_mail("\xff b@example.com"));
     }
 
+    public function testAnAddressInFrontOfAnotherDomainIsNotAKeptOne(): void
+    {
+        $accounts = new Wpce_Accounts(['agency.example']);
+        self::assertTrue($accounts->has_foreign_mail('see x@agency.example@b.example'));
+        self::assertTrue($accounts->has_foreign_mail('call anna&#x40;example.com'));
+        self::assertFalse($accounts->has_foreign_mail("o'neil@agency.example"));
+    }
+
+    // --- addresses in other forms ------------------------------------------------------
+
+    /**
+     * The cleaner cannot replace all of these, but then the value goes: nothing of the address may stay.
+     */
+    #[DataProvider('addressesInOtherForms')]
+    public function testAnAddressInAnotherFormDoesNotPass(string $address): void
+    {
+        $text = "Grüße an $address, bitte";
+        self::assertTrue(Wpce_Text::has_mail($text));
+        self::assertTrue((new Wpce_Accounts(['agency.example']))->has_foreign_mail($text));
+        $photo = (string)Wpce_Photo::clean(serialize(['image_meta' => ['credit' => $text]]));
+        foreach ([self::scrub($text), self::scrub(serialize(['a' => $text])), self::scrub((string)json_encode(['a' => $text])), $photo] as $out) {
+            self::assertFalse(Wpce_Text::has_mail($out), $out);
+            self::assertDoesNotMatchRegularExpression('/nna|muster|example\.com|mail\.js/', $out);
+        }
+    }
+
+    /**
+     * @return iterable<array{string}>
+     */
+    public static function addressesInOtherForms(): iterable
+    {
+        $forms = ['anna@example.com', 'anna%40example.com', 'anna%2540example.com', 'anna&#64;example.com', 'anna&#0064example.com', 'anna&#x40;example.com', 'anna&amp;#64;example.com',
+            'anna&commat;example.com', '&#97;nna.muster&#64;ex&#97;mple.com', '&#97;&#110;&#110;&#97;.muster@example.com', 'mailto:anna%40m%C3%BCller.at', 'mailto:anna%40m%FCller.at',
+            "anna@mu\u{308}ller.at", "jo\u{308}rg.muster@example.com", 'anna@m&uuml;ller.at', 'anna@m\u00fcller.at', 'anna@mail.js.org', 'anna@studio.css.example',
+            'anna@example.com.png', 'anna@2x.png.example.com', '<!-- wp:x {"m":"anna\u0040example.com"} -->', '<!-- wp:x {"m":"\u003canna@example.com\u003e"} -->', 'Hi\nanna@example.com',
+            '"anna muster"@example.com', 'anna＠example.com', 'anna@example．com', "anna@exam\u{200b}ple.com", "anna@exam\u{ad}ple.com", 'anna@exam&shy;ple.com',
+            'anna@my_host.example.com', 'anna@[192.0.2.1]', 'anna@192.0.2.1', 'anna.@example.com', 'd:anna@example.com;', 'a:1:{i:0;d:anna@example.com;}', 'annaredacted@example.invalid'];
+        foreach ($forms as $form) {
+            yield $form => [$form];
+        }
+    }
+
+    #[DataProvider('textsWithoutAnAddress')]
+    public function testATextWithoutAnAddressStays(string $text): void
+    {
+        self::assertFalse(Wpce_Text::has_mail($text));
+        self::assertSame($text, self::scrub($text));
+    }
+
+    /**
+     * @return iterable<array{string}>
+     */
+    public static function textsWithoutAnAddress(): iterable
+    {
+        $texts = ['größe@2x.jpg', 'logo@2x-150x150.png', 'logo@1.5x.webp', '}@media screen and (max-width:1.5em){a.b{}}', 'https://cdn.example/npm/swiper@8.4.5/swiper.min.js',
+            'https://video.example/@museum.guide', "import '@scope/package.js'", '{"dependency":"@scope.name/x","b":"@foo.bar"}', 'family=Inter:wght@400;700&amp;x=1', '100%40 px &amp; more',
+            'Hallo\nredacted@example.invalid', '50% & mehr'];
+        foreach ($texts as $text) {
+            yield $text => [$text];
+        }
+    }
+
     // --- serialized values -------------------------------------------------------------
 
     public function testSerializedArraysStayValidWhenAStringChangesItsLength(): void
@@ -168,6 +233,14 @@ final class ExporterTest extends TestCase
         self::assertSame(serialize(['j' => '{"to":"' . $fake . '"}']), self::scrub(serialize(['j' => '{"to":"anna@example.com"}'])));
     }
 
+    public function testReplacesAddressesInKeysToo(): void
+    {
+        self::assertSame(serialize([self::FAKE => ['x' => 1]]), self::scrub(serialize(['anna@example.com' => ['x' => 1]])));
+        self::assertSame('{"' . self::FAKE . '":{"x":1},"":2}', self::scrub('{"anna@example.com":{"x":1},"":2}'));
+        self::assertSame('', self::scrub(serialize(['anna&#64;ex&#97;mple.com' => 1])));
+        self::assertSame('', self::scrub('{"a":"anna@example.com","a":"x"}'), 'the first of two equal keys is not read');
+    }
+
     public function testKeepsWhatIsNoAddress(): void
     {
         foreach (['{admin_email}', '{Email:3}', 'logo@2x.png', '@media screen', 'foo @ bar', 'plain', '{"a":1.0,"b":"c\/d"}'] as $v) {
@@ -183,6 +256,24 @@ final class ExporterTest extends TestCase
             'client-secret' => '', 'accessToken' => '', 'author' => 'kept', 'passage' => 'kept', 'password_enabled' => 'yes', 'key' => 'group_1'];
         self::assertSame(serialize($out), self::scrub(serialize($in)));
         self::assertSame('', self::scrub('abc', 'woocommerce_stripe_secret_key'));
+    }
+
+    public function testRecognisesSecretNamesAlsoInsideAWordAndWithANumber(): void
+    {
+        $secret = ['smtp_password2', 'password1', 'accesstoken', 'passwort', 'clientsecret', 'apikey2', 'apiKey1', 'authkey', 'privatekey', 'secretkey', 'userpwd', 'pw', 'passcode',
+            'kennwort', 'zugangscode', 'smtppass', 'APIKey', 'oauth2', 'license_key_2', 'webhook_url'];
+        foreach ($secret as $name) {
+            self::assertTrue(Wpce_Scrubber::is_secret_name($name), $name);
+        }
+        foreach (['author', 'passage', 'compass', 'bypass_cache', 'key', 'keyword', 'display', 'monkey', 'salty'] as $name) {
+            self::assertFalse(Wpce_Scrubber::is_secret_name($name), $name);
+        }
+    }
+
+    public function testEmptiesASecretThatIsANumber(): void
+    {
+        self::assertSame('a:3:{s:4:"pass";i:0;s:4:"port";i:587;s:3:"pin";d:1.5;}', self::scrub('a:3:{s:4:"pass";i:1234567890;s:4:"port";i:587;s:3:"pin";d:1.5;}'));
+        self::assertSame('{"pass":0,"port":587,"password_on":1}', self::scrub('{"pass":1234567890,"port":587,"password_on":1}'));
     }
 
     public function testEmptiesSecretsByTheirFormWhenTheKeySaysNothing(): void
@@ -210,6 +301,10 @@ final class ExporterTest extends TestCase
     {
         self::assertSame('0.0.0.0', self::scrub('192.0.2.17', 'allowed_ip'));
         self::assertSame('1.2.3.4', self::scrub('1.2.3.4', 'plugin_version'));
+        foreach (['2001:db8::24', '2001:db8:0:1:2:3:4:5', '::1', 'fe80::1', '::ffff:192.0.2.17'] as $ip) {
+            self::assertSame('::, ok', self::scrub("$ip, ok", 'whitelist'));
+        }
+        self::assertSame('12:30:00', self::scrub('12:30:00', 'block_time'));
     }
 
     public function testEmptiesABrokenSerializedOrJsonValue(): void
@@ -259,6 +354,12 @@ final class ExporterTest extends TestCase
         self::assertSame('', Wpce_Photo::clean(''));
     }
 
+    public function testASerializedTextInsideAPhotoFieldStaysValid(): void
+    {
+        $value = static fn(string $mail): string => serialize(['image_meta' => ['credit' => serialize(['by' => $mail])]]);
+        self::assertSame($value(self::FAKE), Wpce_Photo::clean($value('anna@example.com')));
+    }
+
     public function testPhotoFieldsThatCannotBeReadGo(): void
     {
         $value = serialize(['image_meta' => ['credit' => 'anna@example.com']]);
@@ -304,6 +405,19 @@ final class ExporterTest extends TestCase
         self::assertSame([['days' => ['']]], $out['hours']);
     }
 
+    public function testAnEmptyValueDecidesNothingAndCaseAndSpacesDoNotMatter(): void
+    {
+        foreach ([null, '', ' ', 'hidden', 'Hidden '] as $state) {
+            self::assertSame(['phone' => '', 'fax' => '', 'mail' => 'museum@example.com'], self::parts(['state' => $state] + self::museum())['contact']);
+        }
+        $keep = static fn(array $record, string $part): mixed => unserialize(Wpce_Parts::keep(serialize($record), [$part]));
+        self::assertSame(['a' => 'x', 'hide' => false], $keep(['a' => 'x', 'hide' => false], 'a if hide!=1'), 'false is a decision');
+        self::assertSame(['a' => '', 'hide' => false], $keep(['a' => 'x', 'hide' => true], 'a if hide!=1'));
+        self::assertSame(['a' => '', 'file' => ''], $keep(['a' => 'x', 'file' => ''], 'a if file=*'));
+        $rooms = ['open' => [''], 'rooms' => [['id' => null, 'note' => 'x']]];
+        self::assertSame(['open' => [''], 'rooms' => [['id' => null, 'note' => '']]], $keep($rooms, 'rooms.#.note if rooms.#.id in open.#'));
+    }
+
     public function testARecordThatCannotBeReadBecomesEmptyWithoutAWarning(): void
     {
         $values = ['Anna Muster', substr(serialize(self::museum()), 0, -3), serialize(new ArrayObject(['contact' => 1])), serialize(['a' => new ArrayObject()])];
@@ -343,19 +457,60 @@ final class ExporterTest extends TestCase
 
     public function testAnUnknownOptionPassesOnlyWhenItsValueSaysNothingAboutAPerson(): void
     {
-        foreach (['', '0', '12', 'yes', 'off', '1.2.3', '1765971245', 'a:0:{}', '#aabbcc'] as $v) {
+        foreach (['', '0', '12', 'yes', 'off', '1.2.3', '1765971245', 'a:0:{}', '#aabbcc', serialize([5 => [7, 8], 9 => []])] as $v) {
             self::assertTrue(Wpce_Text::is_harmless($v), $v);
         }
-        foreach (['Anna', '06641234567', '4915112345678', '192.0.2.17', 'a:1:{s:4:"anna";i:1;}', 'anna@example.com', "1\n", '1990-02-03'] as $v) {
+        foreach (['Anna', '06641234567', '4915112345678', '192.0.2.17', 'a:1:{s:4:"anna";i:1;}', serialize([6641234567]), 'anna@example.com', "1\n", '1990-02-03'] as $v) {
             self::assertFalse(Wpce_Text::is_harmless($v), $v);
         }
     }
 
     public function testMasksNamesInTheReport(): void
     {
-        self::assertSame('last_<email>_x', Wpce_Text::mask('last_anna@example.com_x'));
+        foreach (['last_anna@example.com_x', 'anna_muster@example.com_x', 'anna.muster%40example.com', 'optin_anna&#64;example.com', 'anna@localhost'] as $name) {
+            self::assertSame('<email>', Wpce_Text::mask($name));
+        }
+        self::assertSame('log_2024', Wpce_Text::mask('log_2024', false));
         self::assertSame('order_#_note', Wpce_Text::mask('order_123_note'));
         self::assertSame('lock_<hex>', Wpce_Text::mask('lock_0123456789abcdef'));
+    }
+
+    // --- table definitions ------------------------------------------------------------------------------
+
+    public function testATableDefinitionLosesCommentsAndTextsOfTheSite(): void
+    {
+        $sql = "CREATE TABLE `x COMMENT 'y'` (\n  `id` int(11) NOT NULL AUTO_INCREMENT COMMENT 'ask Anna''s \\\\ office',\n  `note` varchar(9) NOT NULL DEFAULT 'for Anna',\n"
+            . "  `mail` varchar(99) DEFAULT 'anna@example.com',\n  `state` varchar(9) DEFAULT 'new',\n  KEY `a` (`id`) COMMENT 'Anna'\n) ENGINE=InnoDB AUTO_INCREMENT=5000 COMMENT='Anna; x'";
+        self::assertSame(
+            "CREATE TABLE `x COMMENT 'y'` ( `id` int(11) NOT NULL AUTO_INCREMENT, `note` varchar(9) NOT NULL DEFAULT '', `mail` varchar(99) DEFAULT '',"
+            . " `state` varchar(9) DEFAULT 'new', KEY `a` (`id`) ) ENGINE=InnoDB",
+            Wpce_Schema::clean($sql, ['note']),
+        );
+        $column = static fn(string $default): string => "CREATE TABLE `x` (\n  `note` varchar(99) DEFAULT $default,\n  `b` int(11)\n)";
+        self::assertStringContainsString("DEFAULT concat('',''),", Wpce_Schema::clean($column("concat('for ','Anna')"), ['note']));
+        self::assertStringContainsString("DEFAULT (concat(_utf8mb4'',_utf8mb4'')),", Wpce_Schema::clean($column("(concat(_utf8mb4'for ',_utf8mb4'Anna'))"), ['note']));
+        self::assertStringContainsString("DEFAULT '{}',", Wpce_Schema::clean($column("'{}'"), ['note']), 'a column for JSON may refuse an empty text');
+    }
+
+    // --- files ------------------------------------------------------------------------------------------
+
+    public function testOnlyTheValuesOfAFieldAreIdsOfFiles(): void
+    {
+        self::assertSame(['26'], Wpce_Exporter::files_in_field('26'));
+        self::assertSame(['26'], Wpce_Exporter::files_in_field(serialize(['26'])));
+        self::assertSame(['5', '7', '8'], Wpce_Exporter::files_in_field(serialize([3 => ['image' => 5, 'width' => 1200, 'image_width' => 9, 'text' => '2'], 4 => ['id' => '7'], 6 => 8])));
+        self::assertSame([], Wpce_Exporter::files_in_field('a:1:{i:0;s:2:"26"'));
+    }
+
+    public function testInAContentOnlyIdsOfMediaCount(): void
+    {
+        $ids = static fn(string $text): array => Wpce_Exporter::files_in_content($text);
+        self::assertSame([], $ids('<!-- wp:navigation-link {"type":"category","id":3} /--><!-- wp:block {"ref":4} /--><p data-ids="5,6">"id":7</p>'));
+        self::assertSame(['1'], $ids('<img class="size-full wp-image-1">'));
+        self::assertSame(['2'], $ids('<!-- wp:image {"id":2,"sizeSlug":"large","style":{"a":{"b":"c"}}} --><figure></figure><!-- /wp:image -->'));
+        self::assertSame(['3', '4'], $ids('<!-- wp:gallery {"ids":[3,4],"columns":2} -->'));
+        self::assertSame(['5'], $ids('<!-- wp:acf/hero {"name":"acf/hero","data":{"image":"5","_image":"field_1"}} /-->'));
+        self::assertSame(['6', '7'], $ids('[gallery columns="2" ids="6, 7"]'));
     }
 
     // --- helpers --------------------------------------------------------------------------------------

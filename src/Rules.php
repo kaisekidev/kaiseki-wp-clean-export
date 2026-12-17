@@ -12,8 +12,10 @@ use function array_is_list;
 use function array_keys;
 use function array_map;
 use function array_merge;
+use function array_replace;
 use function array_values;
 use function dirname;
+use function fwrite;
 use function implode;
 use function in_array;
 use function is_array;
@@ -21,8 +23,11 @@ use function is_file;
 use function json_encode;
 use function preg_match;
 use function realpath;
+use function register_shutdown_function;
 use function str_contains;
 use function trim;
+
+use const STDERR;
 
 /**
  * The built-in rules together with those of the site.
@@ -58,6 +63,8 @@ final class Rules
 
     private const COLUMNS = '/\A(?:!|post:)?[\w\-]+~?(?: (?:!|post:)?[\w\-]+~?)*\z/';
 
+    private static bool $isLoading = false;
+
     /**
      * @param array<string, array<array-key, mixed>> $rules
      */
@@ -74,7 +81,20 @@ final class Rules
         if ($path === false || !is_file($path)) {
             throw new Wpce_Error("site file not found: $siteFile");
         }
-        $site = require $path;
+        // A file with the usual "if (!defined('ABSPATH')) { exit; }" would end this command without an error.
+        self::$isLoading = true;
+        register_shutdown_function(static function (): void {
+            if (self::$isLoading) {
+                fwrite(STDERR, "wp-clean-export: STOPPED: the site file ended the command, remove \"exit\" from it\n");
+                exit(1);
+            }
+        });
+
+        try {
+            $site = require $path;
+        } finally {
+            self::$isLoading = false;
+        }
         if (!is_array($site)) {
             throw new Wpce_Error('the site file must return an array');
         }
@@ -108,14 +128,15 @@ final class Rules
                 $value = self::names($part, $value);
             } elseif ($form === 'groups') {
                 foreach ($value as $group => $patterns) {
-                    if (!\is_string($group) || !is_array($patterns)) {
+                    if (!is_array($patterns)) {
                         throw new Wpce_Error("$part: write the keys per group, '*' => [...] for all");
                     }
                     $known = $rules[$part][$group] ?? [];
                     $value[$group] = array_merge(is_array($known) ? $known : [], self::names("$part, $group", $patterns));
                 }
             }
-            $rules[$part] = array_merge($rules[$part] ?? [], $value);
+            // array_merge() would give a new number to a name like "404".
+            $rules[$part] = $form === 'list' ? array_merge($rules[$part] ?? [], $value) : array_replace($rules[$part] ?? [], $value);
         }
         $merged = new self($rules);
         $merged->check($site);
