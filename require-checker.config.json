@@ -8,6 +8,7 @@
         "SIGHUP",
         "SIGINT",
         "SIGTERM",
+        "SIG_IGN",
         "DB_HOST",
         "DB_NAME",
         "DB_PASSWORD",

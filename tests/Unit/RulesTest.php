@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Kaiseki\Test\WordPress\CleanExport\Unit;
 
+use Kaiseki\WordPress\CleanExport\Database;
 use Kaiseki\WordPress\CleanExport\Export;
 use Kaiseki\WordPress\CleanExport\Rules;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Throwable;
 use Wpce_Error;
 
 use function count;
@@ -17,6 +19,10 @@ use function file_get_contents;
 use function file_put_contents;
 use function implode;
 use function preg_match;
+use function putenv;
+use function restore_error_handler;
+use function set_error_handler;
+use function str_contains;
 use function sys_get_temp_dir;
 use function tempnam;
 use function unlink;
@@ -141,6 +147,29 @@ final class RulesTest extends TestCase
         self::assertStringContainsString('the site file ended the command', implode("\n", $out));
     }
 
+    public function testOnlyThisMachineCountsAsLocal(): void
+    {
+        $refused = static function (string $host): bool {
+            try {
+                Database::target(['db-host' => $host, 'db-name' => 'x', 'db-user' => 'x']);
+            } catch (Throwable $e) {
+                return str_contains($e->getMessage(), 'is not local');
+            }
+
+            return false;
+        };
+        putenv('WP_ENV=local');
+        set_error_handler(static fn(): bool => true); // a failed connection also gives a warning
+        foreach (['db:1::5', '::1:2:3', '[::1]x', 'db.example.com', 'localhost.example.com', '192.0.2.1', 'ddev-x-db.example'] as $host) {
+            self::assertTrue($refused($host), $host);
+        }
+        foreach (['localhost:1', '127.0.0.1:1', '[::1]:1', ':/no/such/socket', 'localhost:/no/such/socket'] as $host) {
+            self::assertFalse($refused($host), $host);
+        }
+        restore_error_handler();
+        putenv('WP_ENV');
+    }
+
     public function testTheExampleInTheReadmeIsValid(): void
     {
         self::assertSame(1, preg_match('/^```php\n<\?php\n(.*?)^```/ms', (string)file_get_contents(__DIR__ . '/../../README.md'), $m));
@@ -159,11 +188,11 @@ final class RulesTest extends TestCase
     public function testTheSshCommandQuotesWhatComesFromOutside(): void
     {
         self::assertSame(
-            "ssh -C -p '2222' 'me@host.example' 'cd ~/'\\''my site'\\'' && wp eval-file - --skip-wordpress --skip-packages'",
+            "ssh -C -p '2222' -- 'me@host.example' 'cd ~/'\\''my site'\\'' && wp eval-file - --skip-wordpress --skip-packages'",
             Export::sshCommand(['ssh' => 'me@host.example', 'port' => '2222', 'path' => '~/my site']),
         );
         self::assertSame(
-            "ssh -C 'me@host.example' 'cd '\\''/var/www/site'\\'' && php8.3 wp.phar eval-file - --skip-wordpress --skip-packages'",
+            "ssh -C -- 'me@host.example' 'cd '\\''/var/www/site'\\'' && php8.3 wp.phar eval-file - --skip-wordpress --skip-packages'",
             Export::sshCommand(['ssh' => 'me@host.example', 'path' => '/var/www/site', 'wp' => 'php8.3 wp.phar']),
         );
     }
