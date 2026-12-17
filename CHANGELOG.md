@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to this project will be documented in this file, in reverse chronological order by release.
+
+## Unreleased
+
+First version.
+
+### Added
+
+- `wp-clean-export pull`, `export`, `import` and `check`: a copy of a WordPress database without personal data. The exporter runs on the server through WP-CLI, reads the database in one read-only snapshot and writes nothing there.
+- Built-in rules for WordPress and common plugins. What no rule names is not exported and appears in the report.
+- `config/clean-export.php`: the rules of a site, as lists. A mistake in this file stops the run.
+- `keep_accounts`: the domains and addresses whose accounts stay. There is no default.
+- `postmeta_parts`: the public parts of a record that mixes public and private data, with conditions per record.
+- Email addresses are removed from the photo fields of pictures (`image_meta`).
+- `--redact`: an optional search for names in the texts of settings and forms.
