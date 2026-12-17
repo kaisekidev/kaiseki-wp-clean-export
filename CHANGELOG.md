@@ -16,5 +16,5 @@ First version.
 - Email addresses are removed from the photo fields of pictures (`image_meta`).
 - The search for addresses also finds encoded ones. It is wider than the cleaner: what cannot be replaced is emptied.
 - `pull` and `import` refuse a site that is not clearly a local one, their own source, and a database without WordPress. A stopped import leaves an empty database, or after a hard kill a marker that `check` refuses.
-- A file of a post that is not exported stays only when the site shows it. The report lists the other ones by ID, and names the settings in which a value was emptied.
+- A file of a post that is not exported stays only when the site shows it: in public content, a term, the active theme, a widget or an option page. The report lists the other ones by ID, and names the settings in which a value was emptied.
 - `--redact`: an optional search for names in the texts of settings and forms.
