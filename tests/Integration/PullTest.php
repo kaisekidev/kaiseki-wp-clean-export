@@ -261,20 +261,21 @@ final class PullTest extends TestCase
 
     public function testOnlyPublishedPostsOfKnownTypesAreExported(): void
     {
-        self::assertSame([['10'], ['20'], ['22'], ['23'], ['25'], ['26'], ['30'], ['34'], ['35']], self::rows('SELECT ID FROM `5site_posts` WHERE ID < 40 ORDER BY ID'));
+        self::assertSame([['10'], ['20'], ['22'], ['23'], ['25'], ['26'], ['30'], ['34'], ['35'], ['36'], ['37'], ['38'], ['39']], self::rows('SELECT ID FROM `5site_posts` WHERE ID < 40 ORDER BY ID'));
         self::assertMatchesRegularExpression('/UNKNOWN post statuses.*\n.* archive \(1\)/', self::$err);
     }
 
     /**
-     * The other files of the sample are those that only look used: a count of rows, a switch, a size, another site, an old theme.
+     * The other files of the sample are those that only look used: a count of rows, a switch, a size, a number of days, another site, an old
+     * theme, a form, a file with nearly the same name.
      */
     public function testAFileOfAHiddenPostStaysOnlyWhenTheSiteShowsIt(): void
     {
         self::assertSame(
-            [['40'], ['41'], ['42'], ['44'], ['47'], ['48'], ['50'], ['52'], ['54'], ['55'], ['56'], ['57'], ['58']],
+            [['40'], ['41'], ['42'], ['44'], ['47'], ['48'], ['50'], ['52'], ['54'], ['55'], ['56'], ['57'], ['58'], ['60'], ['61'], ['65']],
             self::rows('SELECT ID FROM `5site_posts` WHERE ID >= 40 ORDER BY ID'),
         );
-        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53\n/', self::$err);
+        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53 59 62 63 64 66 67\n/', self::$err);
         self::assertStringNotContainsString('old-theme', self::$err);
     }
 

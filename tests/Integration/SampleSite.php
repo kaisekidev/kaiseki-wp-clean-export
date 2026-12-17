@@ -208,24 +208,34 @@ final class SampleSite
      */
     private function files(): void
     {
-        $shown = [40 => 'icon', 41 => 'logo', 42 => 'header', 44 => 'option', 47 => 'row', 48 => 'widget', 50 => 'term', 52 => 'plan', 54 => 'photo-scaled', 55 => 'block', 56 => 'field', 57 => 'post-row', 58 => 'mod'];
-        $hidden = [43 => 'old-theme', 49 => 'old-widget', 51 => 'author', 53 => 'other-site'];
+        $shown = [40 => 'icon', 41 => 'logo', 42 => 'header', 44 => 'option', 47 => 'row', 48 => 'widget', 50 => 'term', 52 => 'plan', 54 => 'photo-scaled', 55 => 'block', 56 => 'field', 57 => 'post-row', 58 => 'mod', 60 => 'product-a', 61 => 'product-b', 65 => 'sketch-e1700000000000'];
+        $hidden = [43 => 'old-theme', 49 => 'old-widget', 51 => 'author', 53 => 'other-site', 59 => 'expiry', 62 => 'map-1200x800', 63 => 'form', 64 => 'mail', 66 => 'small', 67 => 'option-mail'];
         foreach ($shown + $hidden as $id => $name) {
             $this->insert('posts', ['ID' => $id, 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_parent' => $id % 2 === 0 ? 11 : 999,
                 'post_title' => "File of Anna Muster $id", 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
             $this->meta('postmeta', 'post_id', [[$id, '_wp_attached_file', "2024/05/$name." . ($id > 51 && $id < 54 ? 'pdf' : 'jpg')]]);
         }
+        // Public files with a name that is nearly the one of a hidden file
+        foreach ([36 => 'map', 37 => 'small-300x200'] as $id => $name) {
+            $this->insert('posts', ['ID' => $id, 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_title' => $name, 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
+            $this->meta('postmeta', 'post_id', [[$id, '_wp_attached_file', "2024/05/$name.jpg"]]);
+        }
         $url = '/wp-content/uploads/2024/05';
         $this->insert('posts', ['ID' => 35, 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Files', 'post_excerpt' => '', 'post_content_filtered' => '',
-            'post_content' => "<a href=\"https://shop.example$url/plan.pdf\">Plan</a> <a href=\"https://other.example$url/other-site.pdf\">x</a> <img src=\"$url/photo-300x200.jpg\">"
+            'post_content' => "<a href=\"https://shop.example$url/plan.pdf\">Plan</a> <a href=\"https://other.example$url/other-site.pdf\">x</a> <img src=\"$url/photo-300x200.jpg\"> <img src=\"$url/map.jpg\"> <img src=\"$url/small-300x200.jpg\"> <img src=\"$url/sketch-150x150.jpg\">"
                 . '<!-- wp:acf/hero {"name":"acf/hero","data":{"bild":55,"_bild":"field_1","logos":3,"_logos":"field_2","logos_0_title":"x"}} /-->']);
         $this->meta('postmeta', 'post_id', [[35, 'museum_text', "<img src=\"https://www.shop.example$url/field.jpg\">"],
-            [35, 'museum_images', '3'], [35, 'museum_images_0_image', '57'], [35, 'museum_show_image', '1']]);
+            [35, 'museum_images', '3'], [35, 'museum_images_0_image', '57'], [35, 'museum_show_image', '1'], [35, 'museum_dont_crop_image', '3']]);
+        $this->insert('posts', ['ID' => 38, 'post_type' => 'product', 'post_status' => 'publish', 'post_title' => 'Poster', 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
+        $this->meta('postmeta', 'post_id', [[38, '_product_image_gallery', '60,61'], [38, '_download_expiry', '59']]);
+        $this->insert('posts', ['ID' => 39, 'post_type' => 'wpcf7_contact_form', 'post_status' => 'publish', 'post_title' => 'Form', 'post_excerpt' => '', 'post_content_filtered' => '',
+            'post_content' => "Download: https://shop.example$url/form.jpg"]);
+        $this->meta('postmeta', 'post_id', [[39, '_mail', "https://shop.example$url/mail.jpg"]]);
         $this->meta('termmeta', 'term_id', [[1, 'thumbnail_id', '50'], [2, 'thumbnail_id', '51']]);
         $options = [
             'site_icon' => '40', 'stylesheet' => 'museum', 'theme_mods_old' => serialize(['custom_logo' => 43]),
             'theme_mods_museum' => serialize(['custom_logo' => 41, 'header_image_data' => (object)['attachment_id' => 42, 'width' => 3], 'background_image' => "https://shop.example$url/mod.jpg", 'logo_padding' => 1]),
-            'options_logo' => '44', 'options_logo_padding' => '1', 'options_show_logo' => '1', 'options_logos' => '3', 'options_logos_0_image' => '47', 'options_rows' => '3',
+            'options_logo' => '44', 'options_logo_padding' => '1', 'options_show_logo' => '1', 'options_logos' => '3', 'options_logos_0_image' => '47', 'options_rows' => '3', 'options_form_mail_image' => '67',
             'widget_media_image' => serialize([2 => ['attachment_id' => 48, 'width' => 3], 3 => ['attachment_id' => 49], '_multiwidget' => 1]),
             'sidebars_widgets' => serialize(['wp_inactive_widgets' => ['media_image-3'], 'footer' => ['media_image-2'], 'array_version' => 3]),
         ];

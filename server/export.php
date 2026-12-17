@@ -620,16 +620,16 @@ final class Wpce_Exporter
     /** Known and not public, so the report does not name them. */
     private const PRIVATE_STATUSES = ['draft', 'pending', 'private', 'future', 'trash', 'auto-draft', 'inherit'];
 
-    /** A field with such a name can hold the ID of a file ... */
+    /** A list in a field with such a name can hold the IDs of files ... */
     private const FILE_FIELD = '/thumbnail_id|image|img|logo|gallery|icon|photo|foto|bild|video|file|pdf|download|media|pic|slider|background/i';
 
     /** ... but not with such an ending or such a word. */
     private const NO_FILE_FIELD = '/(?:count|number|width|height|size|order|position|columns?|speed|duration|time|limit|total|year|date|opacity|type|style)\z'
-        . '|(?:\A|_)(?:show|hide|has|is|use|enabled?|disabled?|num|max|min)_/i';
+        . '|(?:\A|_)(?:show|hide|has|is|use|no|dont|crop|enabled?|disabled?|num|max|min)_/i';
 
-    /** Settings are full of small numbers (logo_padding, image_quality), so there the name must end like this. */
-    private const FILE_SETTING = '/(?:thumbnail|image|logo|gallery|icon|photo|foto|bild|background|picture|attachment|pdf|(?<![a-z])(?:img|video|file|download|media|pic))s?'
-        . '(?:_(?:data|ids?|dark|light|white|black|mobile|desktop|small|large|default|retina|\d+))*\z/i';
+    /** A single number can be anything (logo_padding, _download_expiry), so there the name must end like this. */
+    private const ONE_FILE = '/(?:(?:thumbnail|image|logo|gallery|icon|photo|foto|bild|background|picture|attachment|pdf|(?<![a-z])(?:img|video|file|download|media|pic))s?'
+        . '(?:_(?:data|ids?|dark|light|white|black|mobile|desktop|small|large|default|retina|one|two|three|\d+))*|(?:\A|_)placeholder(?:_[a-z]+)*)\z/i';
 
     private array $columns = [];
     private array $estimate = [];
@@ -1001,37 +1001,46 @@ final class Wpce_Exporter
         };
         $options = $this->options_with_files();
         $hosts = self::hosts($options);
-        $paths = $this->upload_paths($files);
-        $in_text = static function (string $text) use ($hosts, $paths): array {
+        $by_path = $this->files_by_path($files);
+        $in_text = static function (string $text) use ($hosts, $by_path): array {
             $ids = self::files_in_content($text);
             foreach (self::uploads_in($text, $hosts) as $path) {
-                $ids = array_merge($ids, $paths[$path] ?? $paths[self::original($path)] ?? []);
+                $ids = array_merge($ids, $by_path($path));
             }
             return $ids;
         };
-        $single = []; // a field that is only a number: [ID, table, column of the owner, owner, column of the name, name]
+        // Fields that name one of the files: [ID, table, column of the owner, owner, column of the name, name]. They are checked at the end.
+        $single = [];
+        $later = static function (array $ids, ...$field) use (&$single, &$files): void {
+            foreach ($ids as $id) {
+                if (isset($files[(int) $id])) {
+                    $single[] = [$id, ...$field];
+                }
+            }
+        };
 
+        // A post with the rule "settings", such as a form with its mails, is nothing that a visitor sees as it is.
+        $public = fn (?string $type): bool => $type !== null && $this->rules['post_types'][$type] === 'content';
         $where = 'p.post_type IN (' . $this->in_types() . ") AND p.post_type <> 'attachment'";
         foreach ($this->rows("SELECT p.ID, p.post_content FROM `{$this->prefix}posts` p WHERE $where") as $p) {
-            if (isset($this->posts[(int) $p['ID']])) {
+            if ($public($this->posts[(int) $p['ID']] ?? null)) {
                 $show($in_text((string) $p['post_content']));
             }
         }
         $meta = "SELECT m.post_id, m.meta_key, m.meta_value FROM `{$this->prefix}posts` p JOIN `{$this->prefix}postmeta` m ON m.post_id = p.ID WHERE $where"
-            . " AND ((CHAR_LENGTH(m.meta_value) < 2000 AND m.meta_value REGEXP '^[0-9]+$|^a:') OR m.meta_value LIKE '%uploads%')";
+            . " AND ((CHAR_LENGTH(m.meta_value) < 20000 AND m.meta_value REGEXP '^[0-9]+(, ?[0-9]+)*$|^a:') OR m.meta_value LIKE '%uploads%')";
         foreach ($this->rows($meta) as $m) {
             $type = $this->posts[(int) $m['post_id']] ?? null;
             $key = (string) $m['meta_key'];
             $value = (string) $m['meta_value'];
-            if ($type === null || isset($this->rules['postmeta_parts']["$type/$key"]) || $this->matcher('postmeta', $type)->decide($key) !== 'keep') {
+            if (!$public($type) || isset($this->rules['postmeta_parts']["$type/$key"]) || $this->matcher('postmeta', $type)->decide($key) !== 'keep') {
                 continue;
             }
             if (str_contains($value, 'uploads')) {
                 $show($in_text($value));
             }
-            if (self::is_file_field($key) && self::is_number($value)) {
-                $single[] = [$value, 'postmeta', 'post_id', $m['post_id'], 'meta_key', $key];
-            } elseif (self::is_file_field($key)) {
+            $later(self::files_in_setting($value, $key), 'postmeta', 'post_id', $m['post_id'], 'meta_key', $key);
+            if (self::is_file_field($key) && str_starts_with($value, 'a:')) {
                 $show(self::files_in_field($value));
             }
         }
@@ -1043,9 +1052,7 @@ final class Wpce_Exporter
                 if (($this->rules['taxonomies'][$m['taxonomy']] ?? '') !== 'keep' || $this->matcher('termmeta', $m['taxonomy'])->decide($key) !== 'keep') {
                     continue;
                 }
-                foreach (self::files_in_setting((string) $m['meta_value'], $key) as $id) {
-                    $single[] = [$id, 'termmeta', 'term_id', $m['term_id'], 'meta_key', $key];
-                }
+                $later(self::files_in_setting((string) $m['meta_value'], $key), 'termmeta', 'term_id', $m['term_id'], 'meta_key', $key);
             }
         }
         foreach ($options as $name => $value) {
@@ -1059,9 +1066,7 @@ final class Wpce_Exporter
                 if (str_contains($value, 'uploads')) {
                     $show($in_text($value));
                 }
-                foreach (self::files_in_setting($value, str_starts_with($name, 'theme_mods_') ? '' : $name) as $id) {
-                    $single[] = [$id, 'options', null, null, 'option_name', $name];
-                }
+                $later(self::files_in_setting($value, str_starts_with($name, 'theme_mods_') ? '' : $name), 'options', null, null, 'option_name', $name);
             }
         }
         foreach ($single as $field) {
@@ -1086,7 +1091,8 @@ final class Wpce_Exporter
         $sql = "SELECT option_name, option_value FROM `{$this->prefix}options` WHERE option_name IN ('siteurl', 'home', 'upload_url_path', 'stylesheet', 'sidebars_widgets', 'site_icon', 'site_logo')"
             . " OR option_name LIKE 'theme\\_mods\\_%' OR option_name LIKE 'widget\\_%' OR option_name LIKE 'options\\_%'";
         foreach ($this->rows($sql) as $o) {
-            if ($this->matcher('options')->decide((string) $o['option_name']) === 'keep') {
+            // What belongs to a mail is not on the site.
+            if (stripos((string) $o['option_name'], 'mail') === false && $this->matcher('options')->decide((string) $o['option_name']) === 'keep') {
                 $options[$o['option_name']] = (string) $o['option_value'];
             }
         }
@@ -1110,25 +1116,47 @@ final class Wpce_Exporter
         return preg_replace('/\Awww\.|:\d+\z/', '', strtolower($host));
     }
 
-    /** @return array<string, list<int>> path below "uploads" => IDs, for the given files */
-    private function upload_paths(array $files): array
+    /**
+     * Returns a function that finds the given files by a link: path below "uploads" => IDs. A link can name a smaller copy or the
+     * original of an edited picture, but when another file has exactly this name, the link means that one.
+     */
+    private function files_by_path(array $files): Closure
     {
-        $paths = [];
-        foreach ($this->rows("SELECT post_id, meta_value FROM `{$this->prefix}postmeta` WHERE meta_key = '_wp_attached_file'") as $m) {
-            $id = (int) $m['post_id'];
-            if (isset($files[$id])) {
-                foreach (array_unique([(string) $m['meta_value'], self::original((string) $m['meta_value'])]) as $path) {
-                    $paths[$path][] = $id;
-                }
+        $sql = "SELECT post_id, meta_value FROM `{$this->prefix}postmeta` WHERE meta_key = '_wp_attached_file'";
+        $exact = $edited = $others = [];
+        foreach ($this->rows($sql) as $m) {
+            if (isset($files[(int) $m['post_id']])) {
+                $exact[(string) $m['meta_value']][] = (int) $m['post_id'];
+                $edited[self::without_edit((string) $m['meta_value'])][] = (int) $m['post_id'];
             }
         }
-        return $paths;
+        foreach ($this->rows($sql) as $m) {
+            $path = (string) $m['meta_value'];
+            if (!isset($files[(int) $m['post_id']]) && isset($edited[self::without_edit(self::without_size($path))])) {
+                $others[$path] = true;
+            }
+        }
+        return static function (string $path) use ($exact, $edited, $others): array {
+            $original = self::without_edit(self::without_size($path));
+            foreach ([$path, self::without_size($path), $original] as $name) {
+                if (isset($exact[$name]) || isset($others[$name])) {
+                    return $exact[$name] ?? [];
+                }
+            }
+            return $edited[$original] ?? [];
+        };
     }
 
-    /** The name without what WordPress adds for a smaller, scaled, turned or edited copy. */
-    private static function original(string $path): string
+    /** The name without what WordPress adds for a smaller copy. */
+    private static function without_size(string $path): string
     {
-        return preg_replace('/(?:-(?:scaled|rotated|e\d{10,}))?(?:-\d+x\d+)?(?=\.\w+\z)/', '', $path, 1);
+        return preg_replace('/-\d+x\d+(?=\.\w+\z)/', '', $path);
+    }
+
+    /** The name without what WordPress adds for a scaled, turned or edited picture. */
+    private static function without_edit(string $path): string
+    {
+        return preg_replace('/-(?:scaled|rotated|e\d{10,})(?=\.\w+\z)/', '', $path);
     }
 
     /**
@@ -1181,13 +1209,14 @@ final class Wpce_Exporter
         return self::is_number($key) || preg_match('/\A(?:.*_)?ids?\z/i', $key) === 1 || self::is_file_field($key);
     }
 
-    private static function is_file_setting(string $name): bool
+    private static function can_be_one_file(string $name): bool
     {
-        return preg_match(self::FILE_SETTING, $name) === 1 && preg_match(self::NO_FILE_FIELD, $name) !== 1;
+        return preg_match(self::ONE_FILE, $name) === 1 && preg_match(self::NO_FILE_FIELD, $name) !== 1;
     }
 
     /**
-     * The IDs in a setting. Without a name, the value is a list of settings with their own names, as in theme_mods_*.
+     * The IDs in a setting or a meta field: a number, a list of numbers, or a serialized value. Without a name, the value is a list
+     * of settings with their own names, as in theme_mods_*.
      *
      * @return list<string>
      */
@@ -1196,8 +1225,9 @@ final class Wpce_Exporter
         $ids = [];
         $look = static function (string $v, string $path) use (&$ids): string {
             $keys = explode('.', $path);
-            if (self::is_number($v) && self::is_file_setting($keys[0]) && (count($keys) === 1 || self::is_file_key(end($keys)))) {
-                $ids[] = $v;
+            // WooCommerce writes a gallery as "12,13".
+            if (preg_match('/\A\d+(?:, ?\d+)*\z/', $v) && self::can_be_one_file($keys[0]) && (count($keys) === 1 || self::is_file_key(end($keys)))) {
+                $ids = array_merge($ids, preg_split('/, ?/', $v));
             }
             return $v;
         };
@@ -1268,7 +1298,8 @@ final class Wpce_Exporter
             foreach ($data as $name => $value) {
                 $reference = $data["_$name"] ?? null;
                 $is_row_count = !is_array($value) && preg_grep('/\A' . preg_quote((string) $name, '/') . '_0_/', array_map('strval', array_keys($data)));
-                if (is_string($reference) && str_starts_with($reference, 'field_') && self::is_file_setting((string) $name) && !$is_row_count) {
+                if (is_string($reference) && str_starts_with($reference, 'field_') && !$is_row_count
+                    && (is_array($value) ? self::is_file_field((string) $name) : self::can_be_one_file((string) $name))) {
                     $ids = array_merge($ids, array_values((array) $value));
                 }
             }

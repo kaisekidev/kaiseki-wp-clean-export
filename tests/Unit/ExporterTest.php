@@ -532,6 +532,8 @@ final class ExporterTest extends TestCase
         $block = static fn(string $data): array => Wpce_Exporter::files_in_content('<!-- wp:acf/hero {"name":"acf/hero","data":{' . $data . '}} /-->');
         self::assertSame(['5'], $block('"bild":5,"_bild":"field_1"'));
         self::assertSame(['5', '6'], $block('"gallery":["5","6"],"_gallery":"field_1"'));
+        self::assertSame(['5', '6'], $block('"image_row_a":[5,6],"_image_row_a":"field_1"'));
+        self::assertSame([], $block('"image_row_a":5,"_image_row_a":"field_1"'));
         self::assertSame([], $block('"bild":5'), 'no reference of ACF');
         self::assertSame([], $block('"logos":3,"_logos":"field_1","logos_0_title":"x"'), 'a count of rows');
         self::assertSame([], $block('"logo_padding":3,"_logo_padding":"field_1","show_logo":1,"_show_logo":"field_2","posts":[7],"_posts":"field_3"'));
@@ -539,12 +541,16 @@ final class ExporterTest extends TestCase
 
     public function testInASettingOnlyAFieldForAFileCounts(): void
     {
-        foreach (['site_icon', 'options_logo', 'options_footer_logo_dark', 'options_titelbild', 'options_team_0_photo', 'category_image_id', 'thumbnail_id', 'options_downloads'] as $name) {
+        foreach (['site_icon', 'options_logo', 'options_footer_logo_dark', 'options_titelbild', 'options_team_0_photo', 'category_image_id', 'thumbnail_id', 'options_downloads',
+            '_thumbnail_id', 'hero_image', '_product_image_gallery', 'hero_image_two_id', 'options_placeholder', 'options_placeholder_person'] as $name) {
             self::assertSame(['5'], Wpce_Exporter::files_in_setting('5', $name), $name);
             self::assertSame(['5', '6'], Wpce_Exporter::files_in_setting(serialize(['5', 6]), $name), $name);
+            self::assertSame(['5', '6', '7'], Wpce_Exporter::files_in_setting('5,6, 7', $name), $name);
         }
-        foreach (['options_logo_padding', 'options_image_quality', 'options_show_logo', 'options_profile', 'options_main_topic', 'options_gallery_columns', 'options_page', 'order'] as $name) {
+        foreach (['options_logo_padding', 'options_image_quality', 'options_show_logo', 'options_profile', 'options_main_topic', 'options_gallery_columns', 'options_page', 'order',
+            '_download_expiry', 'dont_crop_hero_image', 'no_image', 'infoprofile_visible', 'video_views', 'profile_age', 'topic_rank', 'placeholder_width', 'video_ratio'] as $name) {
             self::assertSame([], Wpce_Exporter::files_in_setting('5', $name), $name);
+            self::assertSame([], Wpce_Exporter::files_in_setting('16,9', $name), $name);
         }
         $mods = ['custom_logo' => 5, 'logo_width' => 6, 'nav_menu_locations' => ['main' => 7], 'custom_css_post_id' => 8, 'header_image_data' => ['attachment_id' => 9, 'width' => 10], 11];
         self::assertSame(['5', '9'], Wpce_Exporter::files_in_setting(serialize($mods)));
