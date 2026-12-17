@@ -48,6 +48,7 @@ final class SampleSite
         $this->comments();
         $this->terms();
         $this->options();
+        $this->files();
         $this->plugins();
     }
 
@@ -199,6 +200,37 @@ final class SampleSite
         ];
         foreach ($options as $name => $value) {
             $this->insert('options', ['option_name' => $name, 'option_value' => $value]);
+        }
+    }
+
+    /**
+     * Files of a draft or of a deleted post. The site shows some of them, the others only look like it.
+     */
+    private function files(): void
+    {
+        $shown = [40 => 'icon', 41 => 'logo', 42 => 'header', 44 => 'option', 47 => 'row', 48 => 'widget', 50 => 'term', 52 => 'plan', 54 => 'photo-scaled', 55 => 'block', 56 => 'field', 57 => 'post-row', 58 => 'mod'];
+        $hidden = [43 => 'old-theme', 49 => 'old-widget', 51 => 'author', 53 => 'other-site'];
+        foreach ($shown + $hidden as $id => $name) {
+            $this->insert('posts', ['ID' => $id, 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_parent' => $id % 2 === 0 ? 11 : 999,
+                'post_title' => "File of Anna Muster $id", 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
+            $this->meta('postmeta', 'post_id', [[$id, '_wp_attached_file', "2024/05/$name." . ($id > 51 && $id < 54 ? 'pdf' : 'jpg')]]);
+        }
+        $url = '/wp-content/uploads/2024/05';
+        $this->insert('posts', ['ID' => 35, 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'Files', 'post_excerpt' => '', 'post_content_filtered' => '',
+            'post_content' => "<a href=\"https://shop.example$url/plan.pdf\">Plan</a> <a href=\"https://other.example$url/other-site.pdf\">x</a> <img src=\"$url/photo-300x200.jpg\">"
+                . '<!-- wp:acf/hero {"name":"acf/hero","data":{"bild":55,"_bild":"field_1","logos":3,"_logos":"field_2","logos_0_title":"x"}} /-->']);
+        $this->meta('postmeta', 'post_id', [[35, 'museum_text', "<img src=\"https://www.shop.example$url/field.jpg\">"],
+            [35, 'museum_images', '3'], [35, 'museum_images_0_image', '57'], [35, 'museum_show_image', '1']]);
+        $this->meta('termmeta', 'term_id', [[1, 'thumbnail_id', '50'], [2, 'thumbnail_id', '51']]);
+        $options = [
+            'site_icon' => '40', 'stylesheet' => 'museum', 'theme_mods_old' => serialize(['custom_logo' => 43]),
+            'theme_mods_museum' => serialize(['custom_logo' => 41, 'header_image_data' => (object)['attachment_id' => 42, 'width' => 3], 'background_image' => "https://shop.example$url/mod.jpg", 'logo_padding' => 1]),
+            'options_logo' => '44', 'options_logo_padding' => '1', 'options_show_logo' => '1', 'options_logos' => '3', 'options_logos_0_image' => '47', 'options_rows' => '3',
+            'widget_media_image' => serialize([2 => ['attachment_id' => 48, 'width' => 3], 3 => ['attachment_id' => 49], '_multiwidget' => 1]),
+            'sidebars_widgets' => serialize(['wp_inactive_widgets' => ['media_image-3'], 'footer' => ['media_image-2'], 'array_version' => 3]),
+        ];
+        foreach ($options as $name => $value) {
+            $this->insert('options', ['option_name' => $name, 'option_value' => $value, 'autoload' => 'files']);
         }
     }
 

@@ -27,11 +27,14 @@ use function file_get_contents;
 use function file_put_contents;
 use function fileperms;
 use function filesize;
+use function fopen;
 use function getenv;
 use function getmypid;
 use function glob;
 use function hash;
 use function implode;
+use function is_file;
+use function is_link;
 use function json_encode;
 use function mkdir;
 use function preg_grep;
@@ -48,6 +51,7 @@ use function str_repeat;
 use function str_replace;
 use function stream_get_contents;
 use function substr;
+use function symlink;
 use function sys_get_temp_dir;
 use function time;
 use function tmpfile;
@@ -257,8 +261,21 @@ final class PullTest extends TestCase
 
     public function testOnlyPublishedPostsOfKnownTypesAreExported(): void
     {
-        self::assertSame([['10'], ['20'], ['22'], ['23'], ['25'], ['26'], ['30'], ['34']], self::rows('SELECT ID FROM `5site_posts` ORDER BY ID'));
+        self::assertSame([['10'], ['20'], ['22'], ['23'], ['25'], ['26'], ['30'], ['34'], ['35']], self::rows('SELECT ID FROM `5site_posts` WHERE ID < 40 ORDER BY ID'));
         self::assertMatchesRegularExpression('/UNKNOWN post statuses.*\n.* archive \(1\)/', self::$err);
+    }
+
+    /**
+     * The other files of the sample are those that only look used: a count of rows, a switch, a size, another site, an old theme.
+     */
+    public function testAFileOfAHiddenPostStaysOnlyWhenTheSiteShowsIt(): void
+    {
+        self::assertSame(
+            [['40'], ['41'], ['42'], ['44'], ['47'], ['48'], ['50'], ['52'], ['54'], ['55'], ['56'], ['57'], ['58']],
+            self::rows('SELECT ID FROM `5site_posts` WHERE ID >= 40 ORDER BY ID'),
+        );
+        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53\n/', self::$err);
+        self::assertStringNotContainsString('old-theme', self::$err);
     }
 
     public function testPublishedContentIsByteForByteTheSame(): void
@@ -284,7 +301,7 @@ final class PullTest extends TestCase
             [['_museum_title'], ['_thumbnail_id'], ['_wp_page_template'], ['museum_gallery'], ['museum_name'], ['museum_record'], ['museum_title']],
             self::rows('SELECT meta_key FROM `5site_postmeta` WHERE post_id=10 ORDER BY BINARY meta_key'),
         );
-        self::assertSame([['10'], ['20'], ['23'], ['30']], self::rows('SELECT DISTINCT post_id FROM `5site_postmeta` ORDER BY post_id'));
+        self::assertSame([['10'], ['20'], ['23'], ['30']], self::rows('SELECT DISTINCT post_id FROM `5site_postmeta` WHERE post_id < 35 ORDER BY post_id'));
     }
 
     public function testOfARecordTheNamedPartsOfAPublishedPostArriveUnchanged(): void
@@ -324,7 +341,7 @@ final class PullTest extends TestCase
         self::assertSame([['Author 2', 'author-2'], ['News', 'news']], self::rows('SELECT name, slug FROM `5site_terms` ORDER BY name'));
         self::assertSame([['101', 'About News'], ['102', '']], self::rows('SELECT term_taxonomy_id, description FROM `5site_term_taxonomy` ORDER BY 1'));
         self::assertSame([['10', '101'], ['10', '102']], self::rows('SELECT object_id, term_taxonomy_id FROM `5site_term_relationships` ORDER BY 2'));
-        self::assertSame([['1', 'order'], ['2', 'user_id']], self::rows('SELECT term_id, meta_key FROM `5site_termmeta` ORDER BY 1'));
+        self::assertSame([['1', 'order'], ['1', 'thumbnail_id'], ['2', 'user_id']], self::rows('SELECT term_id, meta_key FROM `5site_termmeta` ORDER BY 1, 2'));
     }
 
     public function testOptionsAreKnownOrHarmlessAndClean(): void
@@ -346,7 +363,7 @@ final class PullTest extends TestCase
                 ['widget_json', '{"' . self::FAKE . '":{"x":1}}'],
                 ['widget_text', serialize([2 => ['text' => 'Mail ' . self::FAKE, 'title' => 'ä']])],
             ],
-            self::rows('SELECT option_name, option_value FROM `5site_options` ORDER BY option_name'),
+            self::rows('SELECT option_name, option_value FROM `5site_options` WHERE autoload = \'yes\' ORDER BY option_name'),
         );
         self::assertStringContainsString('new_plugin_owner (1)', self::$err);
         self::assertStringContainsString('summer_camp_children (1)', self::$err);
@@ -370,6 +387,15 @@ final class PullTest extends TestCase
             self::assertStringNotContainsStringIgnoringCase($bad, self::$out . self::$err);
         }
         self::assertStringContainsString('<email>', self::$err);
+    }
+
+    public function testTheReportNamesTheSettingsInWhichAValueWasEmptied(): void
+    {
+        self::assertStringContainsString('settings in which a value is now empty', self::$err);
+        foreach (['options_footer_token', 'widget_block', 'wpcf#_contact_form: _mail', 'nf#_action_meta.value [api_secret]'] as $name) {
+            self::assertStringContainsString("    $name (1)\n", self::$err);
+        }
+        self::assertStringNotContainsString('    blogname', self::$err);
     }
 
     public function testTheCheckAcceptsAnAddressInPublishedContentOnly(): void
@@ -449,6 +475,31 @@ final class PullTest extends TestCase
         self::assertSame(1, $exit);
         self::assertStringContainsString('LEAK: options.option_value [x] (1)', $out);
         self::assertSame([], self::tables());
+    }
+
+    /**
+     * Like "| head": PHP normally ends at the first output that it cannot write.
+     */
+    public function testWhenNobodyReadsTheOutputTheDatabaseIsEmptiedAllTheSame(): void
+    {
+        $file = self::changedDump("INSERT INTO `5site_options` (`option_name`,`option_value`) VALUES ('x','anna@example.com');\n");
+        [$exit, , $err] = self::cli(['import', $file], [], 'project', true, null, '/dev/full');
+        self::assertSame(1, $exit);
+        self::assertStringContainsString('the leak check failed. The database is empty now.', $err);
+        self::assertSame([], self::tables());
+    }
+
+    public function testAnExportDoesNotReplaceALinkOrADevice(): void
+    {
+        $asked = file_get_contents(self::$work . '/ssh.log');
+        symlink(self::$work . '/linked.sql', self::$work . '/link.sql');
+        foreach (['/link.sql', '/empty'] as $name) {
+            [$exit, , $err] = self::cli(['export', ...self::server(), '--out=' . self::$work . $name]);
+            self::assertSame(1, $exit);
+            self::assertStringContainsString('--out must be a new or a normal file', $err);
+        }
+        self::assertTrue(is_link(self::$work . '/link.sql'));
+        self::assertSame($asked, file_get_contents(self::$work . '/ssh.log'));
     }
 
     public function testAMistakeInTheSiteFileStopsBeforeTheServerIsAsked(): void
@@ -560,6 +611,8 @@ final class PullTest extends TestCase
         });
         self::assertSame(130, $exit, $err);
         self::assertLessThan(30, time() - $start);
+        $ssh = '/proc/' . (int)file_get_contents(self::$work . '/ssh.log.pid') . '/cmdline';
+        self::assertSame('', is_file($ssh) ? (string)file_get_contents($ssh) : '', 'ssh must not go on alone');
         self::assertSame($before, self::tables());
         self::assertSame([], glob(self::$work . '/wpce*'), 'temporary files');
     }
@@ -590,7 +643,7 @@ final class PullTest extends TestCase
     public function testRunsOnlyWhereTheEnvironmentIsALocalOne(): void
     {
         $before = self::tables();
-        foreach (['production', 'staging', 'Production', 'prod', 'live'] as $name) {
+        foreach (['production', 'staging', 'Production', 'prod', 'live', 'test', 'testing'] as $name) {
             self::assertStringContainsString("WP_ENV is $name", self::cli(['pull', ...self::server()], ['WP_ENV' => $name])[2]);
         }
         self::assertStringContainsString('WP_ENVIRONMENT_TYPE is production', self::cli(['import', self::$work . '/good.sql'], ['WP_ENVIRONMENT_TYPE' => 'production'])[2]);
@@ -816,10 +869,11 @@ final class PullTest extends TestCase
      * @param string                $folder
      * @param bool                  $allowRemote
      * @param callable|null         $meanwhile   gets the running process
+     * @param string|null           $output      where the output goes instead of the result
      *
      * @return array{int, string, string} exit code, output, messages
      */
-    private static function cli(array $arguments, array $env = [], string $folder = 'project', bool $allowRemote = true, callable|null $meanwhile = null): array
+    private static function cli(array $arguments, array $env = [], string $folder = 'project', bool $allowRemote = true, callable|null $meanwhile = null, string|null $output = null): array
     {
         $env += [
             'PATH' => realpath(self::TOOLS) . ':' . realpath(__DIR__ . '/../../vendor/bin') . ':' . getenv('PATH'),
@@ -827,7 +881,7 @@ final class PullTest extends TestCase
             'WP_ENV' => 'local', 'DB_HOST' => self::env('HOST'), 'DB_USER' => self::env('USER'), 'DB_PASSWORD' => self::env('PASSWORD'), 'DB_NAME' => 'wpce_test_dst', 'DB_PREFIX' => self::P,
         ];
         $command = [PHP_BINARY, __DIR__ . '/../../bin/wp-clean-export', ...$arguments, ...($allowRemote && $arguments[0] !== 'export' ? ['--allow-remote-db'] : [])];
-        $out = tmpfile();
+        $out = $output === null ? tmpfile() : fopen($output, 'w+');
         $err = tmpfile();
         self::assertIsResource($out);
         self::assertIsResource($err);
@@ -837,8 +891,11 @@ final class PullTest extends TestCase
             $meanwhile($process);
         }
         $exit = proc_close($process);
-        rewind($out);
         rewind($err);
+        if ($output !== null) {
+            return [$exit, '', (string)stream_get_contents($err)]; // a device such as /dev/full never ends
+        }
+        rewind($out);
 
         return [$exit, (string)stream_get_contents($out), (string)stream_get_contents($err)];
     }

@@ -10,7 +10,7 @@ case "$WPCE_FAKE_SSH" in
   fail) sh -c "$last" | head -c 3000; exit 1 ;;
   exit) sh -c "$last"; exit 3 ;;
   replay) cat "$WPCE_FAKE_DUMP"; exit 0 ;;
-  hang) exec sleep 60 ;;
+  hang) echo $$ > "$WPCE_FAKE_LOG.pid"; exec sleep 60 ;;
   noise) echo "Welcome to the server"; exec sh -c "$last" ;;
   *) exec sh -c "$last" ;;
 esac
