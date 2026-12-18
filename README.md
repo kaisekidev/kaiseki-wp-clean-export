@@ -176,10 +176,10 @@ A site that shows its authors names the author on each post and links to a page 
 ],
 ```
 
-- An author is an account that wrote a published post of one of these post types. Only the status `publish` counts, not one from `post_statuses`. The post types must have the rule `content`.
-- An author keeps `display_name` and `user_nicename`. A name that holds an address is made up all the same. Everything else is made up as for the other accounts: login, address, password, web page, and `nickname`, `first_name` and `last_name` unless `usermeta` names them.
-- `usermeta` names the meta keys of these accounts, and of no other one. They are exported after cleaning, like settings. The built-in rules leave out `description` and social links such as `facebook`: write the exact name of what the page of the author shows.
-- An account in `keep_accounts` stays as it is. The report says how many accounts kept their public name.
+- An author is the account in `post_author` of a published post of one of these post types. Only the status `publish` counts, not one from `post_statuses`. The post types must have the rule `content`. A post with terms of the taxonomy `author` has other authors, see below.
+- An author keeps `display_name` and `user_nicename`. A name or a slug in which an address can be read, also an encoded one, is made up all the same. A slug that WordPress made from a login that is an address, such as `annaexample-com`, stays: the site shows it in the link to the author. Everything else is made up as for the other accounts: login, address, password, web page, and `nickname`, `first_name` and `last_name` unless `usermeta` names them.
+- `usermeta` names the meta keys of these accounts, and of no other one. They are exported after cleaning, like settings. The built-in rules leave out `description` and social links such as `facebook`: write the exact name of what the page of the author shows. Sessions, application passwords, two-factor keys and other login secrets are never exported, also when a name with `*` fits them.
+- An account in `keep_accounts` stays as it is. The report says how many accounts kept their public name or slug.
 
 **PublishPress Authors** stores the authors as terms of the taxonomy `author`. The built-in rule for it is `fake`: an invented name and slug, and only the meta keys that link the term to an account. On a site that shows these authors, write:
 
@@ -188,10 +188,10 @@ A site that shows its authors names the author on each post and links to a page 
 'termmeta' => ['author' => ['description', 'avatar']],
 ```
 
-- `keep` exports every author term unchanged: name, slug and description, also of an author without a public post.
+- A post with author terms shows these terms, not `post_author`: the plugin puts any account there, for a guest author too. So the authors of such a post are the accounts that its terms name in their meta `user_id`, and `post_author` does not count. A guest author has no account. This is so with every rule for `author`.
+- With `keep` and `public_authors`, an author term stays unchanged only when it belongs to a published post of a post type in `public_authors`. Every other author term is made up as with `fake`: an invented name and slug, an empty description, and of its meta only `user_id` and `user_id_*`.
 - The term meta keys for all taxonomies (`*`) count too. The built-in rules for `author` leave out the address, the login, the web page, the private names and the picture (`!user_email*`, `!user_login*`, `!user_url*`, `!first_name*`, `!last_name*`, `!description`, `!job_title`, `!avatar*`). Write the exact name of what the page of the author shows, such as `description` or `avatar`. `user_email` and the rest stay out.
-- With `keep`, the account that an author term of a public post names in `user_id` keeps its public name too: a second author of the post.
-- A picture in `avatar` counts as a file that the site shows.
+- A picture in `avatar` of an author term that stays counts as a file that the site shows.
 
 ### Tables
 
