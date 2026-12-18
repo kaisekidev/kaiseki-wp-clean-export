@@ -621,14 +621,14 @@ final class Wpce_Exporter
     private const PRIVATE_STATUSES = ['draft', 'pending', 'private', 'future', 'trash', 'auto-draft', 'inherit'];
 
     /** A list in a field with such a name can hold the IDs of files ... */
-    private const FILE_FIELD = '/thumbnail_id|image|img|logo|gallery|icon|photo|foto|bild|video|file|pdf|download|media|pic|slider|background/i';
+    private const FILE_FIELD = '/thumbnail_id|image|img|logo|gallery|icon|photo|foto|bild|avatar|video|file|pdf|download|media|pic|slider|background/i';
 
     /** ... but not with such an ending or such a word. */
     private const NO_FILE_FIELD = '/(?:count|number|width|height|size|order|position|columns?|speed|duration|time|limit|total|year|date|opacity|type|style)\z'
         . '|(?:\A|_)(?:show|hide|has|is|use|no|dont|crop|enabled?|disabled?|num|max|min)_/i';
 
     /** A single number can be anything (logo_padding, _download_expiry), so there the name must end like this. */
-    private const ONE_FILE = '/(?:(?:thumbnail|image|logo|gallery|icon|photo|foto|bild|background|picture|attachment|pdf|(?<![a-z])(?:img|video|file|download|media|pic))s?'
+    private const ONE_FILE = '/(?:(?:thumbnail|image|logo|gallery|icon|photo|foto|bild|avatar|background|picture|attachment|pdf|(?<![a-z])(?:img|video|file|download|media|pic))s?'
         . '(?:_(?:data|ids?|dark|light|white|black|mobile|desktop|small|large|default|retina|one|two|three|\d+))*|(?:\A|_)placeholder(?:_[a-z]+)*)\z/i';
 
     private array $columns = [];

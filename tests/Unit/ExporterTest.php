@@ -542,13 +542,13 @@ final class ExporterTest extends TestCase
     public function testInASettingOnlyAFieldForAFileCounts(): void
     {
         foreach (['site_icon', 'options_logo', 'options_footer_logo_dark', 'options_titelbild', 'options_team_0_photo', 'category_image_id', 'thumbnail_id', 'options_downloads',
-            '_thumbnail_id', 'hero_image', '_product_image_gallery', 'hero_image_two_id', 'options_placeholder', 'options_placeholder_person'] as $name) {
+            '_thumbnail_id', 'hero_image', '_product_image_gallery', 'hero_image_two_id', 'options_placeholder', 'options_placeholder_person', 'avatar'] as $name) {
             self::assertSame(['5'], Wpce_Exporter::files_in_setting('5', $name), $name);
             self::assertSame(['5', '6'], Wpce_Exporter::files_in_setting(serialize(['5', 6]), $name), $name);
             self::assertSame(['5', '6', '7'], Wpce_Exporter::files_in_setting('5,6, 7', $name), $name);
         }
         foreach (['options_logo_padding', 'options_image_quality', 'options_show_logo', 'options_profile', 'options_main_topic', 'options_gallery_columns', 'options_page', 'order',
-            '_download_expiry', 'dont_crop_hero_image', 'no_image', 'infoprofile_visible', 'video_views', 'profile_age', 'topic_rank', 'placeholder_width', 'video_ratio'] as $name) {
+            '_download_expiry', 'dont_crop_hero_image', 'no_image', 'infoprofile_visible', 'video_views', 'profile_age', 'topic_rank', 'placeholder_width', 'video_ratio', 'avatar_size'] as $name) {
             self::assertSame([], Wpce_Exporter::files_in_setting('5', $name), $name);
             self::assertSame([], Wpce_Exporter::files_in_setting('16,9', $name), $name);
         }
