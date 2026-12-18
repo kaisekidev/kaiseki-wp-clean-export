@@ -362,8 +362,8 @@ final class PullTest extends TestCase
     {
         self::writeRules('authors.php', SampleSite::RULES + [
             'post_statuses' => ['archive'],
-            'usermeta' => ['last_name'],
-            'public_authors' => ['post_types' => ['post', 'page'], 'usermeta' => ['description', 'facebook', 'first_name', '_two_factor_*', 'wpseo_*']],
+            'usermeta' => ['last_name', '_two_factor_*', 'api_key'],
+            'public_authors' => ['post_types' => ['post', 'page'], 'usermeta' => ['description', 'facebook', 'first_name', '_two_factor_*', 'api_key', 'wpseo_*']],
             'taxonomies' => ['author' => 'keep'],
             'termmeta' => ['author' => ['description', 'avatar']],
         ]);
@@ -378,12 +378,14 @@ final class PullTest extends TestCase
             [$made(2, 'annamuster', 'Annamuster Muster'), $made(3, 'user3', 'User 3'), $made(4, 'user4', 'User 4'), $made(6, 'otherclient-example', 'Clientother Muster')],
             self::rows('SELECT ID, user_login, user_pass, user_nicename, user_email, user_url, user_activation_key, display_name FROM `5site_users` WHERE ID IN (2, 3, 4, 6) ORDER BY ID'),
         );
-        // Not exported: a login secret and a key that a built-in "!" rule leaves out. last_name is only in the "usermeta" for all accounts.
+        // Not exported: login secrets, also when a rule names them, and a key that a built-in "!" rule leaves out. last_name is only in the
+        // "usermeta" for all accounts.
         self::assertSame(
             [['5site_capabilities', 'a:1:{s:10:"subscriber";b:1;}'], ['description', 'Writes about museums. Mail ' . self::FAKE], ['facebook', 'https://facebook.example/annamuster'],
                 ['first_name', 'Anna'], ['last_name', '2'], ['nickname', 'user2']],
             self::rows('SELECT meta_key, meta_value FROM `5site_usermeta` WHERE user_id=2 ORDER BY meta_key'),
         );
+        self::assertSame([], self::rows('SELECT meta_key FROM `5site_usermeta` WHERE user_id=4'));
         self::assertSame(
             [['Anna Muster', 'anna-muster'], ['Author 6', 'author-6'], ['Clientother Muster', 'clientother-muster'], ['Gast Autorin', 'gast-autorin']],
             self::rows('SELECT name, slug FROM `5site_terms` WHERE term_id IN (2, 5, 6, 7) ORDER BY 1'),

@@ -20,3 +20,4 @@ First version.
 - `--redact`: an optional search for names in the texts of settings and forms.
 - `public_authors`: on a site that shows its authors, the authors of its published posts keep the name and slug that the site shows, and the user meta keys that the site names. With PublishPress Authors, the author terms of a post decide, and an author term that the site does not show is made up. Off by default.
 - A picture in the term meta `avatar` of an author term that stays counts as a file that the site shows.
+- Login secrets in user meta, such as two-factor keys and API keys, are never exported, also when a rule in `usermeta` names them.

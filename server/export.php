@@ -934,10 +934,11 @@ final class Wpce_Exporter
         $this->export('usermeta', $this->known('usermeta'), function (array $m): ?array {
             $id = (int) $m['user_id'];
             $key = (string) $m['meta_key'];
+            // A login secret never leaves the server, for no account and whatever a rule says.
+            if (preg_match(self::LOGIN_META, $key) || Wpce_Scrubber::is_secret_name($key)) {
+                return null;
+            }
             if (isset($this->kept[$id])) {
-                if (preg_match(self::LOGIN_META, $key) || Wpce_Scrubber::is_secret_name($key)) {
-                    return null;
-                }
                 // A saved filter or a notice can hold the address of somebody else.
                 if ($this->accounts->has_foreign_mail((string) $m['meta_value']) || $this->accounts->has_foreign_mail($key)) {
                     $this->notes[] = 'meta of an unchanged account left out, it holds an address of somebody else: ' . Wpce_Text::mask($key);
@@ -970,7 +971,7 @@ final class Wpce_Exporter
         $named = $this->rules['public_authors']['usermeta'] ?? [];
         $site = $this->matchers['public_authors/site'] ??= new Wpce_Matcher($named, $this->prefix);
         $all = $this->matchers['public_authors/all'] ??= new Wpce_Matcher(array_merge($this->rules['usermeta'] ?? [], $named), $this->prefix);
-        return !preg_match(self::LOGIN_META, $key) && !Wpce_Text::has_mail($key) && $site->decide($key) === 'keep' && $all->decide($key) === 'keep';
+        return !Wpce_Text::has_mail($key) && $site->decide($key) === 'keep' && $all->decide($key) === 'keep';
     }
 
     /**

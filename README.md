@@ -148,7 +148,7 @@ Without a site file only the built-in rules count. That is safe: it exports less
 | `postmeta_parts` | `post type/key => list` | See [Parts of a record](#parts-of-a-record) |
 | `taxonomies` | `name => keep, fake or skip` | What happens to terms of this taxonomy |
 | `termmeta` | `taxonomy => list` | The meta keys to export. `*` is for all taxonomies, but not for those with `fake`: they export only the keys in their own list |
-| `usermeta` | list | The meta keys to export for accounts that are made up, after cleaning. An account that stays keeps all its meta, except login secrets and values that hold the address of somebody else |
+| `usermeta` | list | The meta keys to export for accounts that are made up, after cleaning. An account that stays keeps all its meta, except login secrets and values that hold the address of somebody else. Login secrets are never exported, also when a name here fits them |
 | `public_authors` | `post_types => list, usermeta => list` | Only for a site that shows its authors: see [Authors](#authors). There is no default |
 | `comment_types`, `commentmeta` | list | More types of comments and meta keys to export |
 | `options` | list | The options to export, after cleaning |
