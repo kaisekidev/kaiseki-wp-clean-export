@@ -276,7 +276,7 @@ final class PullTest extends TestCase
             [['40'], ['41'], ['42'], ['44'], ['47'], ['48'], ['50'], ['52'], ['54'], ['55'], ['56'], ['57'], ['58'], ['60'], ['61'], ['65']],
             self::rows('SELECT ID FROM `5site_posts` WHERE ID >= 40 ORDER BY ID'),
         );
-        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53 59 62 63 64 66 67 68\n/', self::$err);
+        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53 59 62 63 64 66 67 68 70\n/', self::$err);
         self::assertStringNotContainsString('old-theme', self::$err);
     }
 
@@ -341,48 +341,63 @@ final class PullTest extends TestCase
     public function testTermsOfAuthorsAreMadeUpAndUnknownTaxonomiesAreMissing(): void
     {
         self::assertSame(
-            [['Author 2', 'author-2'], ['Author 5', 'author-5'], ['Author 6', 'author-6'], ['News', 'news']],
+            [['Author 2', 'author-2'], ['Author 5', 'author-5'], ['Author 6', 'author-6'], ['Author 7', 'author-7'], ['News', 'news']],
             self::rows('SELECT name, slug FROM `5site_terms` ORDER BY name'),
         );
-        self::assertSame([['101', 'About News'], ['102', ''], ['105', ''], ['106', '']], self::rows('SELECT term_taxonomy_id, description FROM `5site_term_taxonomy` ORDER BY 1'));
-        self::assertSame([['10', '101'], ['10', '102'], ['10', '105']], self::rows('SELECT object_id, term_taxonomy_id FROM `5site_term_relationships` ORDER BY 2'));
+        self::assertSame([['101', 'About News'], ['102', ''], ['105', ''], ['106', ''], ['107', '']], self::rows('SELECT term_taxonomy_id, description FROM `5site_term_taxonomy` ORDER BY 1'));
+        self::assertSame([['10', '101'], ['10', '102'], ['10', '105'], ['35', '107']], self::rows('SELECT object_id, term_taxonomy_id FROM `5site_term_relationships` ORDER BY 2'));
         self::assertSame(
-            [['1', 'order'], ['1', 'thumbnail_id'], ['2', 'user_id'], ['5', 'user_id'], ['6', 'user_id']],
+            [['1', 'order'], ['1', 'thumbnail_id'], ['2', 'user_id'], ['5', 'user_id'], ['6', 'user_id'], ['6', 'user_id_4']],
             self::rows('SELECT term_id, meta_key FROM `5site_termmeta` ORDER BY 1, 2'),
         );
     }
 
     /**
-     * The authors of published posts and pages keep the name that the site shows, and only that. An author term with "keep" names a
-     * second author. The author of a draft, a product, a form or a file is made up, also when a term names the account.
+     * The site shows the authors of its published posts and pages, and only those. A post with author terms shows these terms and not
+     * post_author. Account 4 writes only what the site does not show: a draft, a private post, posts with a password, a post with a
+     * status from post_statuses, a product, a form, a file, and posts with author terms. An author term that the site does not show
+     * is made up, with its picture.
      */
     public function testASiteThatShowsItsAuthorsKeepsTheirPublicName(): void
     {
         self::writeRules('authors.php', SampleSite::RULES + [
-            'public_authors' => ['post_types' => ['post', 'page'], 'usermeta' => ['description', 'facebook', 'first_name']],
+            'post_statuses' => ['archive'],
+            'usermeta' => ['last_name'],
+            'public_authors' => ['post_types' => ['post', 'page'], 'usermeta' => ['description', 'facebook', 'first_name', '_two_factor_*', 'wpseo_*']],
             'taxonomies' => ['author' => 'keep'],
             'termmeta' => ['author' => ['description', 'avatar']],
         ]);
         [$exit, $out, $err] = self::cli(['pull', ...self::server(), '--site=' . self::$work . '/authors.php']);
         self::assertSame(0, $exit, $out . $err);
         self::assertStringContainsString('leak check passed', $out);
-        self::assertStringContainsString('3 accounts keep their public name (public_authors)', $err);
+        self::assertSame([['33']], self::rows('SELECT ID FROM `5site_posts` WHERE ID IN (12, 13, 32, 33)'));
+        // Account 3, the author of page 34, has an address in its name and in its slug: both are made up, so it does not count.
+        self::assertStringContainsString('2 accounts keep their public name (public_authors)', $err);
         $made = static fn(int $id, string $nicename, string $name): array => [(string)$id, "user$id", '!', $nicename, "user$id@example.invalid", '', '', $name];
         self::assertSame(
-            [$made(2, 'annamuster', 'Annamuster Muster'), $made(3, 'mallory', 'User 3'), $made(4, 'user4', 'User 4'), $made(6, 'clientother', 'Clientother Muster')],
+            [$made(2, 'annamuster', 'Annamuster Muster'), $made(3, 'user3', 'User 3'), $made(4, 'user4', 'User 4'), $made(6, 'otherclient-example', 'Clientother Muster')],
             self::rows('SELECT ID, user_login, user_pass, user_nicename, user_email, user_url, user_activation_key, display_name FROM `5site_users` WHERE ID IN (2, 3, 4, 6) ORDER BY ID'),
         );
+        // Not exported: a login secret and a key that a built-in "!" rule leaves out. last_name is only in the "usermeta" for all accounts.
         self::assertSame(
             [['5site_capabilities', 'a:1:{s:10:"subscriber";b:1;}'], ['description', 'Writes about museums. Mail ' . self::FAKE], ['facebook', 'https://facebook.example/annamuster'],
                 ['first_name', 'Anna'], ['last_name', '2'], ['nickname', 'user2']],
             self::rows('SELECT meta_key, meta_value FROM `5site_usermeta` WHERE user_id=2 ORDER BY meta_key'),
         );
         self::assertSame(
-            [['avatar', '68'], ['description', 'Writes about museums'], ['order', '1'], ['thumbnail_id', '51'], ['user_id', '2']],
-            self::rows('SELECT meta_key, meta_value FROM `5site_termmeta` WHERE term_id=2 ORDER BY meta_key'),
+            [['Anna Muster', 'anna-muster'], ['Author 6', 'author-6'], ['Clientother Muster', 'clientother-muster'], ['Gast Autorin', 'gast-autorin']],
+            self::rows('SELECT name, slug FROM `5site_terms` WHERE term_id IN (2, 5, 6, 7) ORDER BY 1'),
         );
-        self::assertSame([['Anna Muster', 'anna-muster'], ['Clientother Muster', 'clientother-muster']], self::rows('SELECT name, slug FROM `5site_terms` WHERE term_id IN (2, 5) ORDER BY 1'));
-        self::assertSame([['51'], ['68']], self::rows('SELECT ID FROM `5site_posts` WHERE ID IN (51, 68) ORDER BY ID'));
+        self::assertSame(
+            [['102', 'About Anna Muster'], ['105', 'About Clientother Muster'], ['106', ''], ['107', 'About Gast Autorin']],
+            self::rows('SELECT term_taxonomy_id, description FROM `5site_term_taxonomy` WHERE term_id IN (2, 5, 6, 7) ORDER BY 1'),
+        );
+        self::assertSame(
+            [['2', 'avatar', '68'], ['2', 'description', 'Writes about museums'], ['2', 'order', '1'], ['2', 'thumbnail_id', '51'], ['2', 'user_id', '2'],
+                ['5', 'user_id', '6'], ['6', 'user_id', '4'], ['6', 'user_id_4', '4'], ['7', 'description', 'Guest']],
+            self::rows('SELECT term_id, meta_key, meta_value FROM `5site_termmeta` WHERE term_id IN (2, 5, 6, 7) ORDER BY 1, 2'),
+        );
+        self::assertSame([['51'], ['68']], self::rows('SELECT ID FROM `5site_posts` WHERE ID IN (51, 68, 70) ORDER BY ID'));
         self::target()->empty(); // the next test gets the copy with the rules of the site
     }
 

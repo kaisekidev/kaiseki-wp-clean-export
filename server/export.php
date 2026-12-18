@@ -617,6 +617,9 @@ final class Wpce_Exporter
 
     private const NO_COMMENT = 'Comment text removed by wp-clean-export.';
 
+    /** User meta that opens an account or proves a login. It never leaves the server, whatever a rule says. */
+    private const LOGIN_META = '/session|application_password|two_?factor|2fa|totp|authenticator|backup_code|webauthn|passkey|recovery|magic_?link/i';
+
     /** Known and not public, so the report does not name them. */
     private const PRIVATE_STATUSES = ['draft', 'pending', 'private', 'future', 'trash', 'auto-draft', 'inherit'];
 
@@ -639,7 +642,7 @@ final class Wpce_Exporter
     private Wpce_Accounts $accounts;
     private array $kept = [];       // ID of a user whose account stays => true
     private array $authors = [];    // ID of a user whom the site shows as an author => true (public_authors)
-    private array $published = [];  // ID of a published post that shows its author => ID of the author, only for public_authors
+    private array $author_terms = []; // ID of an author term that the site shows => true (public_authors)
     private array $posts = [];      // exported post ID => post type
     private array $comments = [];   // exported comment ID => true
     private array $terms = [];      // exported term ID => taxonomy
@@ -679,9 +682,6 @@ final class Wpce_Exporter
             $this->write("SET $set;\n");
         }
         $this->in_savepoint('posts', fn () => $this->select_posts());
-        if (isset($this->rules['public_authors'])) {
-            $this->in_savepoint('authors', fn () => $this->select_authors());
-        }
 
         // The order matters only for comments before commentmeta and term_taxonomy before terms and termmeta.
         $special = ['users' => 'users', 'usermeta' => 'usermeta', 'posts' => 'posts', 'postmeta' => 'postmeta', 'comments' => 'comments',
@@ -911,11 +911,11 @@ final class Wpce_Exporter
             }
             $made_up = ['user_nicename' => "user$id", 'display_name' => "User $id"];
             if (isset($this->authors[$id])) {
-                $named++;
-                // The name that the site shows, but no address in it: a name like that was made from the login.
+                // The name and the slug that the site shows, but no address in them: a name like that was made from the login.
                 foreach ($made_up as $column => $name) {
                     $made_up[$column] = Wpce_Text::has_mail((string) $u[$column]) ? $name : $u[$column];
                 }
+                $named += (int) ($made_up !== ['user_nicename' => "user$id", 'display_name' => "User $id"]);
             }
             return array_merge($u, $made_up, [
                 'user_login' => "user$id", 'user_pass' => '!', 'user_email' => "user$id@example.invalid",
@@ -935,8 +935,7 @@ final class Wpce_Exporter
             $id = (int) $m['user_id'];
             $key = (string) $m['meta_key'];
             if (isset($this->kept[$id])) {
-                $login = preg_match('/session|application_password|two_?factor|2fa|totp|authenticator|backup_code|webauthn|passkey|recovery|magic_?link/i', $key);
-                if ($login || Wpce_Scrubber::is_secret_name($key)) {
+                if (preg_match(self::LOGIN_META, $key) || Wpce_Scrubber::is_secret_name($key)) {
                     return null;
                 }
                 // A saved filter or a notice can hold the address of somebody else.
@@ -971,32 +970,53 @@ final class Wpce_Exporter
         $named = $this->rules['public_authors']['usermeta'] ?? [];
         $site = $this->matchers['public_authors/site'] ??= new Wpce_Matcher($named, $this->prefix);
         $all = $this->matchers['public_authors/all'] ??= new Wpce_Matcher(array_merge($this->rules['usermeta'] ?? [], $named), $this->prefix);
-        return !Wpce_Text::has_mail($key) && $site->decide($key) === 'keep' && $all->decide($key) === 'keep';
+        return !preg_match(self::LOGIN_META, $key) && !Wpce_Text::has_mail($key) && $site->decide($key) === 'keep' && $all->decide($key) === 'keep';
     }
 
     /**
-     * The accounts that the site shows as authors: the author of a published post of a type in "public_authors". With PublishPress
-     * Authors also the account of an author term of such a post: the term names it in its meta "user_id".
+     * The authors that the site shows, of the published posts of a type in "public_authors" (post ID => ID of the account in
+     * post_author). A post with terms of the taxonomy "author" (PublishPress Authors) shows these terms and not post_author, which can
+     * be any account: then the authors are the accounts that the terms name in their meta "user_id". A guest author has none.
+     *
+     * @param array<int, int> $published
      */
-    private function select_authors(): void
+    private function select_authors(array $published): void
     {
-        foreach ($this->published as $author) {
-            $this->authors[$author] = true;
-        }
         $p = $this->prefix;
-        $tables = isset($this->columns["{$p}termmeta"], $this->columns["{$p}term_taxonomy"], $this->columns["{$p}term_relationships"]);
-        // A term that stands for a person and gets an invented name does not show the account.
-        if ($tables && ($this->rules['taxonomies']['author'] ?? '') === 'keep') {
-            $sql = "SELECT r.object_id, m.meta_value FROM `{$p}term_relationships` r JOIN `{$p}term_taxonomy` t ON t.term_taxonomy_id = r.term_taxonomy_id"
-                . " JOIN `{$p}termmeta` m ON m.term_id = t.term_id WHERE t.taxonomy = 'author' AND m.meta_key = 'user_id'";
+        if (isset($this->columns["{$p}termmeta"], $this->columns["{$p}term_taxonomy"], $this->columns["{$p}term_relationships"])) {
+            $sql = "SELECT r.object_id, t.term_id, m.meta_value FROM `{$p}term_relationships` r JOIN `{$p}term_taxonomy` t ON t.term_taxonomy_id = r.term_taxonomy_id"
+                . " LEFT JOIN `{$p}termmeta` m ON m.term_id = t.term_id AND m.meta_key = 'user_id' WHERE t.taxonomy = 'author'";
+            $by_terms = [];
             foreach ($this->rows($sql) as $r) {
-                if (isset($this->published[(int) $r['object_id']]) && self::is_number((string) $r['meta_value'])) {
-                    $this->authors[(int) $r['meta_value']] = true;
+                $post = (int) $r['object_id'];
+                if (isset($published[$post])) {
+                    $by_terms[$post] = true;
+                    $this->author_terms[(int) $r['term_id']] = true;
+                    if (self::is_number((string) $r['meta_value'])) {
+                        $this->authors[(int) $r['meta_value']] = true;
+                    }
                 }
             }
+            $published = array_diff_key($published, $by_terms);
+        }
+        foreach ($published as $author) {
+            $this->authors[$author] = true;
         }
         unset($this->authors[0]);
-        $this->published = [];
+    }
+
+    /**
+     * True for a term that stands for a person and gets an invented name: by its rule, or as an author term that the site does not
+     * show, when the site shows its authors.
+     */
+    private function is_fake(string $taxonomy, int $id): bool
+    {
+        return ($this->rules['taxonomies'][$taxonomy] ?? '') === 'fake' || $this->is_hidden_author($taxonomy, $id);
+    }
+
+    private function is_hidden_author(string $taxonomy, int $id): bool
+    {
+        return $taxonomy === 'author' && isset($this->rules['public_authors']) && !isset($this->author_terms[$id]);
     }
 
     /** Decides for every post whether it is exported. Meta, comments, terms and other tables follow this list. */
@@ -1006,6 +1026,7 @@ final class Wpce_Exporter
         $statuses = array_flip($this->rules['post_statuses']);
         $left_out = $attachments = [];
         $authors = array_flip($this->rules['public_authors']['post_types'] ?? []);
+        $published = [];
         foreach ($this->rows("SELECT ID, post_type, post_status, post_parent, post_author, CHAR_LENGTH(post_password) = 0 AS open FROM `{$this->prefix}posts`") as $p) {
             $id = (int) $p['ID'];
             $type = (string) $p['post_type'];
@@ -1025,9 +1046,12 @@ final class Wpce_Exporter
             } else {
                 $this->posts[$id] = $type;
                 if (isset($authors[$type]) && $types[$type] === 'content' && $p['post_status'] === 'publish') {
-                    $this->published[$id] = (int) $p['post_author'];
+                    $published[$id] = (int) $p['post_author'];
                 }
             }
+        }
+        if (isset($this->rules['public_authors'])) {
+            $this->select_authors($published);
         }
         // A file that was uploaded to a post that is not exported, or is deleted, stays out, except when the site shows it.
         foreach ($attachments as $id => $parent) {
@@ -1111,7 +1135,9 @@ final class Wpce_Exporter
             foreach ($this->rows($meta) as $m) {
                 $key = (string) $m['meta_key'];
                 // A term that stands for a person shows nothing.
-                if (($this->rules['taxonomies'][$m['taxonomy']] ?? '') !== 'keep' || $this->matcher('termmeta', $m['taxonomy'])->decide($key) !== 'keep') {
+                $taxonomy = (string) $m['taxonomy'];
+                if (($this->rules['taxonomies'][$taxonomy] ?? '') !== 'keep' || $this->is_hidden_author($taxonomy, (int) $m['term_id'])
+                    || $this->matcher('termmeta', $taxonomy)->decide($key) !== 'keep') {
                     continue;
                 }
                 $later(self::files_in_setting((string) $m['meta_value'], $key), 'termmeta', 'term_id', $m['term_id'], 'meta_key', $key);
@@ -1466,10 +1492,11 @@ final class Wpce_Exporter
             }
             $this->taxonomies[(int) $t['term_taxonomy_id']] = true;
             $id = (int) $t['term_id'];
-            if ($rule === 'fake' || !isset($this->terms[$id])) {
+            $fake = $this->is_fake((string) $t['taxonomy'], $id);
+            if ($fake || !isset($this->terms[$id])) {
                 $this->terms[$id] = $t['taxonomy'];
             }
-            if ($rule === 'fake') {
+            if ($fake) {
                 $t['description'] = '';
             }
             return $t;
@@ -1478,7 +1505,7 @@ final class Wpce_Exporter
 
     private function is_fake_term(int $id): bool
     {
-        return $this->rules['taxonomies'][$this->terms[$id]] === 'fake';
+        return $this->is_fake((string) $this->terms[$id], $id);
     }
 
     private function terms(): void
@@ -1497,6 +1524,10 @@ final class Wpce_Exporter
         $this->export('termmeta', $this->known('termmeta'), function (array $m): ?array {
             $id = (int) $m['term_id'];
             if (!isset($this->terms[$id])) {
+                return null;
+            }
+            // An author that the site does not show keeps only the link to its account, not the public keys of the shown ones.
+            if ($this->is_hidden_author((string) $this->terms[$id], $id) && !preg_match('/\Auser_id(?:_\d+)?\z/', (string) $m['meta_key'])) {
                 return null;
             }
             // For terms that stand for a person only the keys listed for that taxonomy count, not those for all.
