@@ -101,12 +101,13 @@ final class SampleSite
         foreach ($users as $id => [$login, $mail]) {
             $this->insert('users', ['ID' => $id, 'user_login' => $login, 'user_pass' => '$P$hash' . $id, 'user_nicename' => $login, 'user_email' => $mail,
                 'user_url' => "https://$login.example", 'user_registered' => '2021-05-17 08:09:10', 'user_activation_key' => "key$id",
-                'display_name' => ucfirst($login) . ' Muster', 'crm_note' => 'calls at night']);
+                'display_name' => $id === 3 ? 'mallory@example.com' : ucfirst($login) . ' Muster', 'crm_note' => 'calls at night']);
         }
         $this->meta('usermeta', 'user_id', [
             [1, 'session_tokens', 'a:1:{s:1:"t";i:1;}'], [1, '_application_passwords', 'x'], [1, 'fb_user_access_token', 'x'], [1, 'first_name', 'Alex'],
             [1, 'anything', 'stays'], [1, 'saved_filter', self::ANNA],
             [2, 'session_tokens', 'x'], [2, 'first_name', 'Anna'], [2, 'last_name', 'Muster'], [2, 'nickname', 'annamuster'], [2, 'phone1', '0664 1234567'],
+            [2, 'description', 'Writes about museums. Mail ' . self::ANNA], [2, 'facebook', 'https://facebook.example/annamuster'],
             [2, self::PREFIX . 'capabilities', 'a:1:{s:10:"subscriber";b:1;}'], [2, 'wp_capabilities', 'x'], [2, 'favourite_' . self::ANNA, '1'], [2, 'closedpostboxes_' . self::ANNA, ''],
             [1, 'seen_' . self::ANNA, '1'], [1, 'note', 'call anna&#x40;example.com'],
             [5, 'session_tokens', 'x'], [5, 'contact', 'editor@client.example'], [5, 'colleague', 'other@client.example'],
@@ -117,16 +118,16 @@ final class SampleSite
     private function posts(): void
     {
         $posts = [
-            [10, 'post', 'publish', ['post_content' => self::BODY]], [11, 'post', 'draft'], [12, 'post', 'private'], [13, 'post', 'publish', ['post_password' => 'geheim']],
+            [10, 'post', 'publish', ['post_content' => self::BODY]], [11, 'post', 'draft', ['post_author' => 4]], [12, 'post', 'private'], [13, 'post', 'publish', ['post_password' => 'geheim']],
             [14, 'revision', 'inherit', ['post_parent' => 10]], [15, 'nf_sub'], [16, 'shop_order'], [17, 'brand_new_type'],
             [18, 'user_request', 'publish', ['post_title' => self::ANNA]], [19, 'POST'],
-            [20, 'attachment', 'inherit', ['post_parent' => 10]], [21, 'attachment', 'inherit', ['post_parent' => 11]], [22, 'attachment', 'inherit', ['post_parent' => 11]],
+            [20, 'attachment', 'inherit', ['post_parent' => 10, 'post_author' => 4]], [21, 'attachment', 'inherit', ['post_parent' => 11]], [22, 'attachment', 'inherit', ['post_parent' => 11]],
             [23, 'attachment', 'inherit'], [24, 'attachment', 'inherit', ['post_parent' => 15]], [25, 'attachment', 'inherit', ['post_parent' => 11]],
             [26, 'attachment', 'inherit', ['post_parent' => 11]], [27, 'attachment', 'inherit', ['post_parent' => 11]],
             // A deleted parent, a password of one space, a status that nobody knows, and files that only look used
             [31, 'attachment', 'inherit', ['post_parent' => 999]], [32, 'post', 'publish', ['post_password' => ' ']], [33, 'post', 'archive'],
             [1, 'attachment', 'inherit', ['post_parent' => 11]], [3, 'attachment', 'inherit', ['post_parent' => 11]],
-            [34, 'page', 'publish', ['post_content' => '<!-- wp:navigation-link {"type":"category","id":3} /-->']],
+            [34, 'page', 'publish', ['post_content' => '<!-- wp:navigation-link {"type":"category","id":3} /-->', 'post_author' => 3]],
             [30, 'wpcf7_contact_form', 'publish', ['post_content' => 'To: ' . self::ANNA]],
         ];
         foreach ($posts as $post) {
@@ -183,7 +184,14 @@ final class SampleSite
             $this->insert('term_relationships', ['object_id' => 10, 'term_taxonomy_id' => $id + 100]);
             $this->insert('term_relationships', ['object_id' => 11, 'term_taxonomy_id' => $id + 100]);
         }
-        $this->meta('termmeta', 'term_id', [[1, 'order', '1'], [2, 'order', '1'], [2, 'user_id', '2'], [2, 'user_email', self::ANNA], [1, 'owner', 'Anna']]);
+        // Authors of PublishPress Authors: a second author of a published post, and one of a draft only
+        foreach ([5 => ['Clientother Muster', 10], 6 => ['Trudy Muster', 11]] as $id => [$name, $post]) {
+            $this->insert('terms', ['term_id' => $id, 'name' => $name, 'slug' => strtolower(strtr($name, ' ', '-'))]);
+            $this->insert('term_taxonomy', ['term_taxonomy_id' => $id + 100, 'term_id' => $id, 'taxonomy' => 'author', 'description' => '']);
+            $this->insert('term_relationships', ['object_id' => $post, 'term_taxonomy_id' => $id + 100]);
+        }
+        $this->meta('termmeta', 'term_id', [[1, 'order', '1'], [2, 'order', '1'], [2, 'user_id', '2'], [2, 'user_email', self::ANNA], [1, 'owner', 'Anna'],
+            [2, 'description', 'Writes about museums'], [2, 'avatar', '68'], [5, 'user_id', '6'], [6, 'user_id', '4']]);
     }
 
     private function options(): void
@@ -209,7 +217,8 @@ final class SampleSite
     private function files(): void
     {
         $shown = [40 => 'icon', 41 => 'logo', 42 => 'header', 44 => 'option', 47 => 'row', 48 => 'widget', 50 => 'term', 52 => 'plan', 54 => 'photo-scaled', 55 => 'block', 56 => 'field', 57 => 'post-row', 58 => 'mod', 60 => 'product-a', 61 => 'product-b', 65 => 'sketch-e1700000000000'];
-        $hidden = [43 => 'old-theme', 49 => 'old-widget', 51 => 'author', 53 => 'other-site', 59 => 'expiry', 62 => 'map-1200x800', 63 => 'form', 64 => 'mail', 66 => 'small', 67 => 'option-mail'];
+        $hidden = [43 => 'old-theme', 49 => 'old-widget', 51 => 'author', 53 => 'other-site', 59 => 'expiry', 62 => 'map-1200x800', 63 => 'form', 64 => 'mail', 66 => 'small', 67 => 'option-mail',
+            68 => 'portrait'];
         foreach ($shown + $hidden as $id => $name) {
             $this->insert('posts', ['ID' => $id, 'post_type' => 'attachment', 'post_status' => 'inherit', 'post_parent' => $id % 2 === 0 ? 11 : 999,
                 'post_title' => "File of Anna Muster $id", 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
@@ -226,9 +235,9 @@ final class SampleSite
                 . '<!-- wp:acf/hero {"name":"acf/hero","data":{"bild":55,"_bild":"field_1","logos":3,"_logos":"field_2","logos_0_title":"x"}} /-->']);
         $this->meta('postmeta', 'post_id', [[35, 'museum_text', "<img src=\"https://www.shop.example$url/field.jpg\">"],
             [35, 'museum_images', '3'], [35, 'museum_images_0_image', '57'], [35, 'museum_show_image', '1'], [35, 'museum_dont_crop_image', '3']]);
-        $this->insert('posts', ['ID' => 38, 'post_type' => 'product', 'post_status' => 'publish', 'post_title' => 'Poster', 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
+        $this->insert('posts', ['ID' => 38, 'post_author' => 4, 'post_type' => 'product', 'post_status' => 'publish', 'post_title' => 'Poster', 'post_content' => '', 'post_excerpt' => '', 'post_content_filtered' => '']);
         $this->meta('postmeta', 'post_id', [[38, '_product_image_gallery', '60,61'], [38, '_download_expiry', '59']]);
-        $this->insert('posts', ['ID' => 39, 'post_type' => 'wpcf7_contact_form', 'post_status' => 'publish', 'post_title' => 'Form', 'post_excerpt' => '', 'post_content_filtered' => '',
+        $this->insert('posts', ['ID' => 39, 'post_author' => 4, 'post_type' => 'wpcf7_contact_form', 'post_status' => 'publish', 'post_title' => 'Form', 'post_excerpt' => '', 'post_content_filtered' => '',
             'post_content' => "Download: https://shop.example$url/form.jpg"]);
         $this->meta('postmeta', 'post_id', [[39, '_mail', "https://shop.example$url/mail.jpg"]]);
         $this->meta('termmeta', 'term_id', [[1, 'thumbnail_id', '50'], [2, 'thumbnail_id', '51']]);

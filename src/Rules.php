@@ -7,6 +7,7 @@ namespace Kaiseki\WordPress\CleanExport;
 use Wpce_Error;
 use Wpce_Parts;
 
+use function array_diff;
 use function array_filter;
 use function array_is_list;
 use function array_keys;
@@ -45,6 +46,7 @@ final class Rules
         'postmeta' => 'groups',
         'postmeta_parts' => 'map',
         'usermeta' => 'list',
+        'public_authors' => 'map',
         'comment_types' => 'list',
         'commentmeta' => 'list',
         'taxonomies' => 'map',
@@ -224,6 +226,9 @@ final class Rules
                 throw new Wpce_Error("termmeta, $taxonomy: no rule in taxonomies exports this taxonomy");
             }
         }
+        if (isset($site['public_authors'])) {
+            $this->checkAuthors(self::part($site, 'public_authors'));
+        }
         foreach (self::part($site, 'postmeta_parts') as $key => $parts) {
             if (preg_match('#\A([^/]+)/[^*]+\z#s', (string)$key, $m) !== 1 || !is_array($parts) || !array_is_list($parts)) {
                 throw new Wpce_Error("postmeta_parts: write 'post_type/key' => [parts to keep], without * in the key");
@@ -235,6 +240,27 @@ final class Rules
                 }
             }
         }
+    }
+
+    /**
+     * The post types whose authors the site shows, and the user meta keys of these authors. A post type must be exported unchanged.
+     *
+     * @param array<array-key, mixed> $authors
+     */
+    private function checkAuthors(array $authors): void
+    {
+        $types = $authors['post_types'] ?? null;
+        if (array_diff(array_keys($authors), ['post_types', 'usermeta']) !== [] || !is_array($types) || $types === []) {
+            throw new Wpce_Error("public_authors: write 'post_types' => [the post types that show their author] and, when needed, 'usermeta' => [keys]");
+        }
+        foreach (self::names('public_authors, post_types', $types) as $type) {
+            self::plainName('public_authors, post_types', $type);
+            if ($this->postType($type) !== 'content') {
+                throw new Wpce_Error("public_authors, $type: no rule in post_types exports this post type as content");
+            }
+        }
+        $keys = $authors['usermeta'] ?? [];
+        self::names('public_authors, usermeta', is_array($keys) ? $keys : throw new Wpce_Error('public_authors, usermeta: write a plain list'));
     }
 
     /**

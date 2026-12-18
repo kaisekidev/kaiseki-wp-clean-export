@@ -638,6 +638,8 @@ final class Wpce_Exporter
 
     private Wpce_Accounts $accounts;
     private array $kept = [];       // ID of a user whose account stays => true
+    private array $authors = [];    // ID of a user whom the site shows as an author => true (public_authors)
+    private array $published = [];  // ID of a published post that shows its author => ID of the author, only for public_authors
     private array $posts = [];      // exported post ID => post type
     private array $comments = [];   // exported comment ID => true
     private array $terms = [];      // exported term ID => taxonomy
@@ -677,6 +679,9 @@ final class Wpce_Exporter
             $this->write("SET $set;\n");
         }
         $this->in_savepoint('posts', fn () => $this->select_posts());
+        if (isset($this->rules['public_authors'])) {
+            $this->in_savepoint('authors', fn () => $this->select_authors());
+        }
 
         // The order matters only for comments before commentmeta and term_taxonomy before terms and termmeta.
         $special = ['users' => 'users', 'usermeta' => 'usermeta', 'posts' => 'posts', 'postmeta' => 'postmeta', 'comments' => 'comments',
@@ -896,20 +901,32 @@ final class Wpce_Exporter
 
     private function users(): void
     {
-        $this->export('users', $this->known('users'), function (array $u): array {
+        $named = 0;
+        $this->export('users', $this->known('users'), function (array $u) use (&$named): array {
             $id = (int) $u['ID'];
             if ($this->accounts->keeps($u['user_email'])) {
                 $this->kept[$id] = true;
                 $u['user_activation_key'] = ''; // opens the account, like a session
                 return $u;
             }
-            return array_merge($u, [
-                'user_login' => "user$id", 'user_pass' => '!', 'user_nicename' => "user$id", 'user_email' => "user$id@example.invalid",
+            $made_up = ['user_nicename' => "user$id", 'display_name' => "User $id"];
+            if (isset($this->authors[$id])) {
+                $named++;
+                // The name that the site shows, but no address in it: a name like that was made from the login.
+                foreach ($made_up as $column => $name) {
+                    $made_up[$column] = Wpce_Text::has_mail((string) $u[$column]) ? $name : $u[$column];
+                }
+            }
+            return array_merge($u, $made_up, [
+                'user_login' => "user$id", 'user_pass' => '!', 'user_email' => "user$id@example.invalid",
                 'user_url' => '', 'user_registered' => substr((string) $u['user_registered'], 0, 7) . '-01 00:00:00',
-                'user_activation_key' => '', 'display_name' => "User $id",
+                'user_activation_key' => '',
             ]);
         });
         $this->notes[] = count($this->kept) . ' accounts unchanged (keep_accounts)';
+        if (isset($this->rules['public_authors'])) {
+            $this->notes[] = "$named accounts keep their public name (public_authors)";
+        }
     }
 
     private function usermeta(): void
@@ -929,6 +946,10 @@ final class Wpce_Exporter
                 }
                 return $m;
             }
+            if (isset($this->authors[$id]) && $this->is_author_meta($key)) {
+                $m['meta_value'] = $this->scrub->value((string) $m['meta_value'], $key);
+                return $m;
+            }
             $fake = ['nickname' => "user$id", 'first_name' => 'User', 'last_name' => (string) $id];
             if (isset($fake[$key])) {
                 return array_merge($m, ['meta_value' => $fake[$key]]);
@@ -941,13 +962,51 @@ final class Wpce_Exporter
         });
     }
 
+    /**
+     * A key in the "usermeta" of "public_authors". The built-in "!" rules for user meta count too, so the site writes the exact name to
+     * export what a built-in "!name*" leaves out, as everywhere.
+     */
+    private function is_author_meta(string $key): bool
+    {
+        $named = $this->rules['public_authors']['usermeta'] ?? [];
+        $site = $this->matchers['public_authors/site'] ??= new Wpce_Matcher($named, $this->prefix);
+        $all = $this->matchers['public_authors/all'] ??= new Wpce_Matcher(array_merge($this->rules['usermeta'] ?? [], $named), $this->prefix);
+        return !Wpce_Text::has_mail($key) && $site->decide($key) === 'keep' && $all->decide($key) === 'keep';
+    }
+
+    /**
+     * The accounts that the site shows as authors: the author of a published post of a type in "public_authors". With PublishPress
+     * Authors also the account of an author term of such a post: the term names it in its meta "user_id".
+     */
+    private function select_authors(): void
+    {
+        foreach ($this->published as $author) {
+            $this->authors[$author] = true;
+        }
+        $p = $this->prefix;
+        $tables = isset($this->columns["{$p}termmeta"], $this->columns["{$p}term_taxonomy"], $this->columns["{$p}term_relationships"]);
+        // A term that stands for a person and gets an invented name does not show the account.
+        if ($tables && ($this->rules['taxonomies']['author'] ?? '') === 'keep') {
+            $sql = "SELECT r.object_id, m.meta_value FROM `{$p}term_relationships` r JOIN `{$p}term_taxonomy` t ON t.term_taxonomy_id = r.term_taxonomy_id"
+                . " JOIN `{$p}termmeta` m ON m.term_id = t.term_id WHERE t.taxonomy = 'author' AND m.meta_key = 'user_id'";
+            foreach ($this->rows($sql) as $r) {
+                if (isset($this->published[(int) $r['object_id']]) && self::is_number((string) $r['meta_value'])) {
+                    $this->authors[(int) $r['meta_value']] = true;
+                }
+            }
+        }
+        unset($this->authors[0]);
+        $this->published = [];
+    }
+
     /** Decides for every post whether it is exported. Meta, comments, terms and other tables follow this list. */
     private function select_posts(): void
     {
         $types = $this->rules['post_types'];
         $statuses = array_flip($this->rules['post_statuses']);
         $left_out = $attachments = [];
-        foreach ($this->rows("SELECT ID, post_type, post_status, post_parent, CHAR_LENGTH(post_password) = 0 AS open FROM `{$this->prefix}posts`") as $p) {
+        $authors = array_flip($this->rules['public_authors']['post_types'] ?? []);
+        foreach ($this->rows("SELECT ID, post_type, post_status, post_parent, post_author, CHAR_LENGTH(post_password) = 0 AS open FROM `{$this->prefix}posts`") as $p) {
             $id = (int) $p['ID'];
             $type = (string) $p['post_type'];
             if (!isset($types[$type])) {
@@ -965,6 +1024,9 @@ final class Wpce_Exporter
                 $attachments[$id] = (int) $p['post_parent'];
             } else {
                 $this->posts[$id] = $type;
+                if (isset($authors[$type]) && $types[$type] === 'content' && $p['post_status'] === 'publish') {
+                    $this->published[$id] = (int) $p['post_author'];
+                }
             }
         }
         // A file that was uploaded to a post that is not exported, or is deleted, stays out, except when the site shows it.

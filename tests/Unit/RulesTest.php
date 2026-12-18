@@ -56,6 +56,7 @@ final class RulesTest extends TestCase
             'postmeta_parts' => ['museum/record' => ['a.#.b if a.#.c!=x|y', 'a', 'b.* if c in d.#']],
             'termmeta' => ['category' => ['colour']],
             'usermeta' => ['favourite_colour'],
+            'public_authors' => ['post_types' => ['post', 'museum'], 'usermeta' => ['description']],
             'post_statuses' => ['archive'],
         ])->all();
 
@@ -71,6 +72,40 @@ final class RulesTest extends TestCase
         self::assertSame(['colour'], $rules['termmeta']['category']);
         self::assertSame([...$builtIn['usermeta'], 'favourite_colour'], $rules['usermeta']);
         self::assertSame(['publish', 'archive'], $rules['post_statuses']);
+        self::assertSame(['post_types' => ['post', 'museum'], 'usermeta' => ['description']], $rules['public_authors']);
+    }
+
+    public function testAuthorsArePublicOnlyWhenTheSiteSaysSo(): void
+    {
+        self::assertArrayNotHasKey('public_authors', Rules::builtIn()->all());
+        self::assertSame(['post_types' => ['post']], Rules::builtIn()->with(['public_authors' => ['post_types' => ['post']]])->all()['public_authors']);
+    }
+
+    /**
+     * A site that shows its authors names what their page shows. What the built-in rules leave out stays out unless named exactly.
+     */
+    public function testASiteCanExportThePublicPartsOfAnAuthor(): void
+    {
+        $rules = Rules::builtIn()->with([
+            'taxonomies' => ['author' => 'keep'],
+            'termmeta' => ['author' => ['description', 'avatar', 'twitter']],
+            'public_authors' => ['post_types' => ['post'], 'usermeta' => ['description', 'facebook', 'wpseo_*']],
+        ])->all();
+        self::assertIsArray($rules['termmeta']['*']);
+        self::assertIsArray($rules['termmeta']['author']);
+        // A taxonomy with "keep" has the keys for all taxonomies and its own ones, as in the exporter.
+        $termmeta = new Wpce_Matcher([...$rules['termmeta']['*'], ...$rules['termmeta']['author']], 'wp_');
+        foreach (['description' => 'keep', 'avatar' => 'keep', 'twitter' => 'keep', 'user_id' => 'keep', 'order' => 'keep', 'avatar_url' => 'skip',
+            'user_email' => 'skip', 'user_email_hash' => 'skip', 'first_name' => 'skip', 'user_login' => 'skip', 'job_title' => 'skip'] as $key => $verdict) {
+            self::assertSame($verdict, $termmeta->decide($key), $key);
+        }
+        self::assertIsArray($rules['usermeta']);
+        self::assertIsArray($rules['public_authors']['usermeta']);
+        // The exporter takes a key that the site names, unless a built-in "!" wins, as in this list.
+        $usermeta = new Wpce_Matcher([...$rules['usermeta'], ...$rules['public_authors']['usermeta']], 'wp_');
+        foreach (['description' => 'keep', 'facebook' => 'keep', 'wpseo_title' => 'skip', 'session_tokens' => 'skip', 'instagram' => 'skip'] as $key => $verdict) {
+            self::assertSame($verdict, $usermeta->decide($key), $key);
+        }
     }
 
     /**
@@ -122,6 +157,20 @@ final class RulesTest extends TestCase
         yield 'empty name' => [['usermeta' => ['']], 'usermeta: not allowed'];
         yield 'list with keys' => [['usermeta' => ['colour' => 'keep']], 'usermeta: write a plain list'];
         yield 'name that is no text' => [['usermeta' => [5]], 'usermeta: not allowed'];
+        yield 'authors as a switch' => [['public_authors' => true], 'public_authors: write an array'];
+        yield 'authors without post types' => [['public_authors' => []], "public_authors: write 'post_types'"];
+        yield 'authors with only meta keys' => [['public_authors' => ['usermeta' => ['description']]], "public_authors: write 'post_types'"];
+        yield 'authors as a list of keys' => [['public_authors' => ['description']], "public_authors: write 'post_types'"];
+        yield 'authors with a misspelled part' => [['public_authors' => ['post_types' => ['post'], 'user_meta' => ['description']]], "public_authors: write 'post_types'"];
+        yield 'authors of no post type' => [['public_authors' => ['post_types' => []]], "public_authors: write 'post_types'"];
+        yield 'authors of an unknown post type' => [['public_authors' => ['post_types' => ['musuem']]], 'public_authors, musuem: no rule in post_types exports this post type as content'];
+        yield 'authors of settings' => [['public_authors' => ['post_types' => ['wpcf7_contact_form']]], 'public_authors, wpcf7_contact_form: no rule'];
+        yield 'authors of every post type' => [['public_authors' => ['post_types' => ['*']]], 'public_authors, post_types: not allowed'];
+        yield 'authors of post types with a wildcard' => [['public_authors' => ['post_types' => ['post*']]], 'write the whole name'];
+        yield 'post types of authors as one text' => [['public_authors' => ['post_types' => 'post']], "public_authors: write 'post_types'"];
+        yield 'every meta key of authors' => [['public_authors' => ['post_types' => ['post'], 'usermeta' => ['*']]], 'public_authors, usermeta: not allowed'];
+        yield 'meta keys of authors as one text' => [['public_authors' => ['post_types' => ['post'], 'usermeta' => 'description']], 'public_authors, usermeta: write a plain list'];
+        yield 'meta keys of authors with a rule' => [['public_authors' => ['post_types' => ['post'], 'usermeta' => ['description' => 'keep']]], 'public_authors, usermeta: write a plain list'];
         yield 'parts without a post type' => [['postmeta_parts' => ['record' => ['a']]], "write 'post_type/key'"];
         yield 'parts with a wildcard' => [['postmeta_parts' => ['page/rec*' => ['a']]], "write 'post_type/key'"];
         yield 'parts of an unknown post type' => [['postmeta_parts' => ['musuem/record' => ['a']]], 'no rule in post_types exports this post type'];

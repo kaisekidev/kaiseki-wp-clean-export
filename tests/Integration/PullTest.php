@@ -230,6 +230,7 @@ final class PullTest extends TestCase
                     FROM `5site_users` WHERE ID=$id"),
             );
         }
+        self::assertStringNotContainsString('public_authors', self::$err);
         self::assertSame(
             [['5site_capabilities', 'a:1:{s:10:"subscriber";b:1;}'], ['first_name', 'User'], ['last_name', '2'], ['nickname', 'user2']],
             self::rows('SELECT meta_key, meta_value FROM `5site_usermeta` WHERE user_id=2 ORDER BY meta_key'),
@@ -275,7 +276,7 @@ final class PullTest extends TestCase
             [['40'], ['41'], ['42'], ['44'], ['47'], ['48'], ['50'], ['52'], ['54'], ['55'], ['56'], ['57'], ['58'], ['60'], ['61'], ['65']],
             self::rows('SELECT ID FROM `5site_posts` WHERE ID >= 40 ORDER BY ID'),
         );
-        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53 59 62 63 64 66 67\n/', self::$err);
+        self::assertMatchesRegularExpression('/files left out, by ID: .*\n.*     1 3 21 24 27 31 43 49 51 53 59 62 63 64 66 67 68\n/', self::$err);
         self::assertStringNotContainsString('old-theme', self::$err);
     }
 
@@ -339,10 +340,50 @@ final class PullTest extends TestCase
 
     public function testTermsOfAuthorsAreMadeUpAndUnknownTaxonomiesAreMissing(): void
     {
-        self::assertSame([['Author 2', 'author-2'], ['News', 'news']], self::rows('SELECT name, slug FROM `5site_terms` ORDER BY name'));
-        self::assertSame([['101', 'About News'], ['102', '']], self::rows('SELECT term_taxonomy_id, description FROM `5site_term_taxonomy` ORDER BY 1'));
-        self::assertSame([['10', '101'], ['10', '102']], self::rows('SELECT object_id, term_taxonomy_id FROM `5site_term_relationships` ORDER BY 2'));
-        self::assertSame([['1', 'order'], ['1', 'thumbnail_id'], ['2', 'user_id']], self::rows('SELECT term_id, meta_key FROM `5site_termmeta` ORDER BY 1, 2'));
+        self::assertSame(
+            [['Author 2', 'author-2'], ['Author 5', 'author-5'], ['Author 6', 'author-6'], ['News', 'news']],
+            self::rows('SELECT name, slug FROM `5site_terms` ORDER BY name'),
+        );
+        self::assertSame([['101', 'About News'], ['102', ''], ['105', ''], ['106', '']], self::rows('SELECT term_taxonomy_id, description FROM `5site_term_taxonomy` ORDER BY 1'));
+        self::assertSame([['10', '101'], ['10', '102'], ['10', '105']], self::rows('SELECT object_id, term_taxonomy_id FROM `5site_term_relationships` ORDER BY 2'));
+        self::assertSame(
+            [['1', 'order'], ['1', 'thumbnail_id'], ['2', 'user_id'], ['5', 'user_id'], ['6', 'user_id']],
+            self::rows('SELECT term_id, meta_key FROM `5site_termmeta` ORDER BY 1, 2'),
+        );
+    }
+
+    /**
+     * The authors of published posts and pages keep the name that the site shows, and only that. An author term with "keep" names a
+     * second author. The author of a draft, a product, a form or a file is made up, also when a term names the account.
+     */
+    public function testASiteThatShowsItsAuthorsKeepsTheirPublicName(): void
+    {
+        self::writeRules('authors.php', SampleSite::RULES + [
+            'public_authors' => ['post_types' => ['post', 'page'], 'usermeta' => ['description', 'facebook', 'first_name']],
+            'taxonomies' => ['author' => 'keep'],
+            'termmeta' => ['author' => ['description', 'avatar']],
+        ]);
+        [$exit, $out, $err] = self::cli(['pull', ...self::server(), '--site=' . self::$work . '/authors.php']);
+        self::assertSame(0, $exit, $out . $err);
+        self::assertStringContainsString('leak check passed', $out);
+        self::assertStringContainsString('3 accounts keep their public name (public_authors)', $err);
+        $made = static fn(int $id, string $nicename, string $name): array => [(string)$id, "user$id", '!', $nicename, "user$id@example.invalid", '', '', $name];
+        self::assertSame(
+            [$made(2, 'annamuster', 'Annamuster Muster'), $made(3, 'mallory', 'User 3'), $made(4, 'user4', 'User 4'), $made(6, 'clientother', 'Clientother Muster')],
+            self::rows('SELECT ID, user_login, user_pass, user_nicename, user_email, user_url, user_activation_key, display_name FROM `5site_users` WHERE ID IN (2, 3, 4, 6) ORDER BY ID'),
+        );
+        self::assertSame(
+            [['5site_capabilities', 'a:1:{s:10:"subscriber";b:1;}'], ['description', 'Writes about museums. Mail ' . self::FAKE], ['facebook', 'https://facebook.example/annamuster'],
+                ['first_name', 'Anna'], ['last_name', '2'], ['nickname', 'user2']],
+            self::rows('SELECT meta_key, meta_value FROM `5site_usermeta` WHERE user_id=2 ORDER BY meta_key'),
+        );
+        self::assertSame(
+            [['avatar', '68'], ['description', 'Writes about museums'], ['order', '1'], ['thumbnail_id', '51'], ['user_id', '2']],
+            self::rows('SELECT meta_key, meta_value FROM `5site_termmeta` WHERE term_id=2 ORDER BY meta_key'),
+        );
+        self::assertSame([['Anna Muster', 'anna-muster'], ['Clientother Muster', 'clientother-muster']], self::rows('SELECT name, slug FROM `5site_terms` WHERE term_id IN (2, 5) ORDER BY 1'));
+        self::assertSame([['51'], ['68']], self::rows('SELECT ID FROM `5site_posts` WHERE ID IN (51, 68) ORDER BY ID'));
+        self::target()->empty(); // the next test gets the copy with the rules of the site
     }
 
     public function testOptionsAreKnownOrHarmlessAndClean(): void
