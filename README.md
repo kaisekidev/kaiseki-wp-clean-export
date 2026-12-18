@@ -66,7 +66,7 @@ vendor/bin/wp-clean-export pull --ssh="$SSH_LOGIN" --port="$SSH_PORT" --path="$P
 
 ## What you get
 
-- **Users.** Every account keeps its ID and roles and gets an invented name, login and address and a password that cannot work. Only an account that the site file names in `keep_accounts` stays as it is and can log in. Sessions, application passwords and reset keys go for everybody.
+- **Users.** Every account keeps its ID and roles and gets an invented name, login and address and a password that cannot work. Only an account that the site file names in `keep_accounts` stays as it is and can log in. Sessions, application passwords and reset keys go for everybody. On a site that shows its authors, an author keeps the name that the site shows, see [Authors](#authors).
 - **Content.** Published posts stay unchanged. Drafts, private posts, posts with a password, revisions and form entries are left out, with their meta. A file that was uploaded to such a post, or to a post that is deleted, is left out too, except when the site shows it. These places count: a post with the rule `content` (its image, a field for files, the content), a term that stays, the active theme, a widget that has a place, the site icon and logo, and the option pages of ACF. There must be a real reference: the ID in a field for a file, or the address of the file on this site. A single number counts only when the name of its field ends like that of a file, such as `hero_image` or `logo_id`, because `_download_expiry` is a number too. The report lists the IDs of the files that are left out.
 - **Pictures.** The photo fields that WordPress reads out of a picture (credit, copyright, caption, title, keywords …) stay, but addresses in them become `redacted@example.invalid`.
 - **Comments.** The comments of exported posts keep their place and status. Text, name, address and web page are replaced, except for comments by an account that stays. When such a comment holds the address of somebody else, its text is replaced too. IP address and browser are emptied for all.
@@ -126,6 +126,10 @@ return [
     ],
 
     'usermeta' => ['favourite_region'],
+
+    // The page of a museum shows its author, with a link to the page of the author.
+    'public_authors' => ['post_types' => ['museum'], 'usermeta' => ['description']],
+
     'options' => ['museumtheme_*', '!museumtheme_newsletter_*'],
 ];
 ```
@@ -145,6 +149,7 @@ Without a site file only the built-in rules count. That is safe: it exports less
 | `taxonomies` | `name => keep, fake or skip` | What happens to terms of this taxonomy |
 | `termmeta` | `taxonomy => list` | The meta keys to export. `*` is for all taxonomies, but not for those with `fake`: they export only the keys in their own list |
 | `usermeta` | list | The meta keys to export for accounts that are made up, after cleaning. An account that stays keeps all its meta, except login secrets and values that hold the address of somebody else |
+| `public_authors` | `post_types => list, usermeta => list` | Only for a site that shows its authors: see [Authors](#authors). There is no default |
 | `comment_types`, `commentmeta` | list | More types of comments and meta keys to export |
 | `options` | list | The options to export, after cleaning |
 | `disable_plugins` | list | Plugins to take off the list of active plugins, as `folder/*` |
@@ -159,6 +164,34 @@ Without a site file only the built-in rules count. That is safe: it exports less
 - The names of tables, post types and taxonomies are written in full, without `*`.
 - The reference of an ACF field (`_name`) follows the field `name`.
 - A mistake stops the run before the server is asked: an unknown part, a rule that does not exist, meta keys for a post type that no rule exports, `*` alone, a condition that cannot be read. A misspelled table, key or column cannot be recognised there. It exports nothing, and the correct name appears in the report.
+
+### Authors
+
+A site that shows its authors names the author on each post and links to a page of the author. This page shows the name and the slug of the account, and often a text, a picture and links. Without a rule, every account gets an invented name and slug, and these links break. `public_authors` keeps what the site shows:
+
+```php
+'public_authors' => [
+    'post_types' => ['post'],                   // the post types whose page names the author
+    'usermeta' => ['description', 'facebook'],  // what the page of the author shows, when needed
+],
+```
+
+- An author is an account that wrote a published post of one of these post types. Only the status `publish` counts, not one from `post_statuses`. The post types must have the rule `content`.
+- An author keeps `display_name` and `user_nicename`. A name that holds an address is made up all the same. Everything else is made up as for the other accounts: login, address, password, web page, and `nickname`, `first_name` and `last_name` unless `usermeta` names them.
+- `usermeta` names the meta keys of these accounts, and of no other one. They are exported after cleaning, like settings. The built-in rules leave out `description` and social links such as `facebook`: write the exact name of what the page of the author shows.
+- An account in `keep_accounts` stays as it is. The report says how many accounts kept their public name.
+
+**PublishPress Authors** stores the authors as terms of the taxonomy `author`. The built-in rule for it is `fake`: an invented name and slug, and only the meta keys that link the term to an account. On a site that shows these authors, write:
+
+```php
+'taxonomies' => ['author' => 'keep'],
+'termmeta' => ['author' => ['description', 'avatar']],
+```
+
+- `keep` exports every author term unchanged: name, slug and description, also of an author without a public post.
+- The term meta keys for all taxonomies (`*`) count too. The built-in rules for `author` leave out the address, the login, the web page, the private names and the picture (`!user_email*`, `!user_login*`, `!user_url*`, `!first_name*`, `!last_name*`, `!description`, `!job_title`, `!avatar*`). Write the exact name of what the page of the author shows, such as `description` or `avatar`. `user_email` and the rest stay out.
+- With `keep`, the account that an author term of a public post names in `user_id` keeps its public name too: a second author of the post.
+- A picture in `avatar` counts as a file that the site shows.
 
 ### Tables
 
@@ -205,7 +238,7 @@ Review the list once per site, and again when the site gets a new plugin:
 
 - Public means that a visitor without a login can see it: on a page, in a list, a map, the search or the public JSON (`/wp-json/`). Read it in the theme, then look at the public site. That a post is published is not enough: its fields can hold more than its page shows.
 - Decide per record, not only per field name. A field that some records show and others hide needs a condition in `postmeta_parts`. When the data in the record does not decide it, leave the field out and say so in a comment.
-- The rule is for published content. Settings, accounts, comments and form entries are cleaned as before, also when a part of them is public.
+- The rule is for published content. Settings, accounts, comments and form entries are cleaned as before, also when a part of them is public. The only exception is the public name of an author, see [Authors](#authors).
 
 Then open the site with its theme and plugins active, also one page of each type. **A plugin or theme can stop a page when a setting or field is missing.** A test with WP-CLI without plugins does not show it. The error log names the place, and the report names the setting.
 

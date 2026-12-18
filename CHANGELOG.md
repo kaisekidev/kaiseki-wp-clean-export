@@ -18,3 +18,5 @@ First version.
 - `pull` and `import` refuse a site that is not clearly a local one, their own source, and a database without WordPress. A stopped import leaves an empty database, or after a hard kill a marker that `check` refuses.
 - A file of a post that is not exported stays only when the site shows it: in public content, a term, the active theme, a widget or an option page. The report lists the other ones by ID, and names the settings in which a value was emptied.
 - `--redact`: an optional search for names in the texts of settings and forms.
+- `public_authors`: on a site that shows its authors, the author of a published post keeps the name and slug that the site shows, and the user meta keys that the site names. Off by default.
+- A picture in the term meta `avatar` of an author term counts as a file that the site shows.
