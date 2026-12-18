@@ -403,6 +403,25 @@ final class PullTest extends TestCase
         self::target()->empty(); // the next test gets the copy with the rules of the site
     }
 
+    /**
+     * With "skip" the site does not show the author terms, for example when the plugin is gone and its terms are left: post_author counts.
+     */
+    public function testAuthorTermsThatTheSiteDoesNotShowDoNotDecide(): void
+    {
+        self::writeRules('old-authors.php', SampleSite::RULES + [
+            'public_authors' => ['post_types' => ['post']],
+            'taxonomies' => ['author' => 'skip'],
+        ]);
+        [$exit, $out, $err] = self::cli(['pull', ...self::server(), '--site=' . self::$work . '/old-authors.php']);
+        self::assertSame(0, $exit, $out . $err);
+        self::assertStringContainsString('1 accounts keep their public name (public_authors)', $err);
+        self::assertSame(
+            [['2', 'user2', 'User 2'], ['4', 'trudy', 'Trudy Muster'], ['6', 'user6', 'User 6']],
+            self::rows('SELECT ID, user_nicename, display_name FROM `5site_users` WHERE ID IN (2, 4, 6) ORDER BY ID'),
+        );
+        self::target()->empty(); // the next test gets the copy with the rules of the site
+    }
+
     public function testOptionsAreKnownOrHarmlessAndClean(): void
     {
         self::assertSame(

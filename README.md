@@ -188,7 +188,7 @@ A site that shows its authors names the author on each post and links to a page 
 'termmeta' => ['author' => ['description', 'avatar']],
 ```
 
-- A post with author terms shows these terms, not `post_author`: the plugin puts any account there, for a guest author too. So the authors of such a post are the accounts that its terms name in their meta `user_id`, and `post_author` does not count. A guest author has no account. This is so with every rule for `author`.
+- A post with author terms shows these terms, not `post_author`: the plugin puts any account there, for a guest author too. So the authors of such a post are the accounts that its terms name in their meta `user_id`, and `post_author` does not count. A guest author has no account. This is so with `keep` and `fake`. With `skip`, for example when the plugin is gone and its terms are left, `post_author` counts.
 - With `keep` and `public_authors`, an author term stays unchanged only when it belongs to a published post of a post type in `public_authors`. Every other author term is made up as with `fake`: an invented name and slug, an empty description, and of its meta only `user_id` and `user_id_*`.
 - The term meta keys for all taxonomies (`*`) count too. The built-in rules for `author` leave out the address, the login, the web page, the private names and the picture (`!user_email*`, `!user_login*`, `!user_url*`, `!first_name*`, `!last_name*`, `!description`, `!job_title`, `!avatar*`). Write the exact name of what the page of the author shows, such as `description` or `avatar`. `user_email` and the rest stay out.
 - A picture in `avatar` of an author term that stays counts as a file that the site shows.

@@ -977,14 +977,16 @@ final class Wpce_Exporter
     /**
      * The authors that the site shows, of the published posts of a type in "public_authors" (post ID => ID of the account in
      * post_author). A post with terms of the taxonomy "author" (PublishPress Authors) shows these terms and not post_author, which can
-     * be any account: then the authors are the accounts that the terms name in their meta "user_id". A guest author has none.
+     * be any account: then the authors are the accounts that the terms name in their meta "user_id". A guest author has none. With the
+     * rule "skip" the site does not show these terms, for example when the plugin is gone: then post_author counts.
      *
      * @param array<int, int> $published
      */
     private function select_authors(array $published): void
     {
         $p = $this->prefix;
-        if (isset($this->columns["{$p}termmeta"], $this->columns["{$p}term_taxonomy"], $this->columns["{$p}term_relationships"])) {
+        $shown = in_array($this->rules['taxonomies']['author'] ?? null, ['keep', 'fake'], true);
+        if ($shown && isset($this->columns["{$p}termmeta"], $this->columns["{$p}term_taxonomy"], $this->columns["{$p}term_relationships"])) {
             $sql = "SELECT r.object_id, t.term_id, m.meta_value FROM `{$p}term_relationships` r JOIN `{$p}term_taxonomy` t ON t.term_taxonomy_id = r.term_taxonomy_id"
                 . " LEFT JOIN `{$p}termmeta` m ON m.term_id = t.term_id AND m.meta_key = 'user_id' WHERE t.taxonomy = 'author'";
             $by_terms = [];
